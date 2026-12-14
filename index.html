@@ -276,8 +276,8 @@ function monthsUntil(s) {
   return Math.max(0, (d.getFullYear()-t.getFullYear())*12 + d.getMonth()-t.getMonth() - (d.getDate() < t.getDate() ? 1 : 0));
 }
 const FREQ = { weekly:{l:'Weekly',pm:52/12}, biweekly:{l:'Every 2 weeks',pm:26/12}, semimonthly:{l:'Twice a month',pm:2}, monthly:{l:'Monthly',pm:1}, quarterly:{l:'Quarterly',pm:1/3}, annual:{l:'Yearly',pm:1/12} };
-const ACCT_TYPES = { checking:'Checking', savings:'Savings / HYSA', investment:'Brokerage', retirement:'Retirement', cash:'Cash', debt:'Debt / credit card', other:'Other' };
-const EVERYDAY = 'Everyday spending', RECUR = 'Recurring expenses';
+const ACCT_TYPES = { checking:'Checking', savings:'Savings / HYSA', bond:'CD / Bond / T-bill', investment:'Brokerage', retirement:'Retirement', cash:'Cash', debt:'Debt / credit card', other:'Other' };
+const EVERYDAY = 'Everyday spending', RECUR = 'Recurring monthly expenses';
 const SERIES = ['var(--s1)','var(--s2)','var(--s3)','var(--s4)','var(--s5)','var(--s6)','var(--s7)','var(--s8)'];
 
 /* ---------- state ---------- */
@@ -297,11 +297,15 @@ function normalize(st) {
   st = Object.assign(b, st || {});
   st.settings = Object.assign(blankState().settings, st.settings || {});
   ['accounts','transactions','incomes','needs','recurring','investing','wants','goals'].forEach(k => { if (!Array.isArray(st[k])) st[k] = []; });
-  st.wants = st.wants.filter(w => w.name.trim().toLowerCase() !== EVERYDAY.toLowerCase());   // Everyday spending is now calculated, not budgeted
-  st.recurring.forEach(r => { r.amount = num(r.amount); if (!r.freq) r.freq = 'monthly'; if (r.auto == null) r.auto = true; if (!r.kind) r.kind = 'need'; });
-  st.accounts.forEach((a,i) => { if (a.color == null) a.color = i % 8; a.start = num(a.start); a.apy = num(a.apy); });
+  // Bills & needs and planned wants are now all "Recurring monthly expenses"; disposable income is calculated
+  st.needs.forEach(x => st.recurring.push({id:x.id, name:x.name, amount:num(x.amount), freq:'monthly', next:'', accountId:x.accountId || '', kind:'need', auto:false}));
+  st.wants.filter(w => w.name.trim().toLowerCase() !== EVERYDAY.toLowerCase()).forEach(x => st.recurring.push({id:x.id, name:x.name, amount:num(x.amount), freq:'monthly', next:'', accountId:'', kind:'want', auto:false}));
+  st.needs = []; st.wants = [];
+  st.recurring.forEach(r => { r.amount = num(r.amount); if (!r.freq) r.freq = 'monthly'; if (r.auto == null) r.auto = !!r.next; if (!r.kind) r.kind = 'need'; });
+  st.incomes.forEach(i => { if (!i.alloc) i.alloc = {}; });
+  st.accounts.forEach((a,i) => { if (a.color == null) a.color = i % 8; a.start = num(a.start); a.apy = num(a.apy); if (a.autoInterest == null) a.autoInterest = ['savings','bond'].includes(a.type); });
   st.goals.forEach(g => { g.target = num(g.target); g.saved = num(g.saved); g.monthly = num(g.monthly); g.priority = g.priority || 2; g.status = g.status || 'active'; });
-  st.transactions.forEach(t => { t.amount = num(t.amount); });
+  st.transactions.forEach(t => { t.amount = num(t.amount); if (t.category === 'Recurring expenses') t.category = RECUR; });
   return st;
 }
 
@@ -362,23 +366,50 @@ function runRecurring() {
       r.next = advanceDue(r.next, r.freq);
     }
   });
-  if (n) { save(); toast(`Logged ${n} recurring payment${n>1?'s':''}`); }
   return n;
 }
+function runInterest() {
+  let n = 0, changed = false; const cur = monthKey(new Date());
+  S.accounts.forEach(a => {
+    if (!a.autoInterest || !a.apy || isDebt(a)) return;
+    if (!a.lastInterest) { a.lastInterest = cur; changed = true; return; }
+    let guard = 0;
+    while (a.lastInterest < cur && guard++ < 120) {
+      const [y, m] = a.lastInterest.split('-').map(Number); const d = new Date(y, m, 1); const mk = monthKey(d), date = isoDate(d);
+      a.lastInterest = mk; changed = true;
+      if (a.maturity && date > a.maturity) continue;
+      const bal = a.start + S.transactions.filter(t => t.accountId === a.id && t.date < date).reduce((s,t) => s + t.amount, 0);
+      const amt = round2(bal * (Math.pow(1 + a.apy, 1/12) - 1)); const id = 'int_' + a.id + '_' + mk;
+      if (amt > 0 && !S.transactions.some(t => t.id === id)) { S.transactions.push({id, date, accountId:a.id, type:'Interest', category:'', note:'Estimated interest (auto)', amount:amt}); n++; }
+    }
+  });
+  return {n, changed};
+}
+function runAutomations() {
+  if (!S) return 0;
+  const r = runRecurring(); const i = runInterest();
+  if (r || i.n || i.changed) save();
+  const msg = [r ? `${r} recurring payment${r>1?'s':''}` : '', i.n ? `${i.n} month${i.n>1?'s':''} of interest` : ''].filter(Boolean).join(' and ');
+  if (msg) toast('Logged ' + msg);
+  return r + i.n;
+}
 function upcomingRecurring(days = 30) { const end = isoDate(new Date(Date.now() + days*864e5)); return S.recurring.filter(r => r.next && r.next <= end).sort((a,b) => a.next.localeCompare(b.next)); }
-const incomeMonthly = inc => inc.active === false ? 0 : num(inc.amount) * (FREQ[inc.freq]?.pm ?? 1);
+const incomeMonthly = inc => inc.active === false || inc.freq === 'oneoff' ? 0 : num(inc.amount) * (FREQ[inc.freq]?.pm ?? 1);
 function totals() {
   const income = S.incomes.reduce((s,i) => s + incomeMonthly(i), 0);
-  const needs = S.needs.reduce((s,x) => s + num(x.amount), 0);
   const investing = S.investing.reduce((s,x) => s + num(x.amount), 0);
   const goals = S.goals.filter(g => g.status === 'active').reduce((s,g) => s + num(g.monthly), 0);
-  const wants = S.wants.reduce((s,x) => s + num(x.amount), 0);
   const recurring = S.recurring.reduce((s,r) => s + recurMonthly(r), 0);
   const recurNeed = S.recurring.filter(r => r.kind !== 'want').reduce((s,r) => s + recurMonthly(r), 0);
-  const discretionary = income - needs - recurring - investing - goals - wants;
+  const discretionary = income - recurring - investing - goals;
   const saveRate = income ? (investing + goals) / income : 0;
-  return { income, needs, recurring, recurNeed, investing, goals, wants, discretionary, disposable:discretionary, unassigned:discretionary, saveRate };
+  return { income, recurring, recurNeed, investing, goals, discretionary, disposable:discretionary, unassigned:discretionary, saveRate };
 }
+const inMonth = t => t.date.slice(0,7) === monthKey(new Date()) && t.amount < 0 && t.type !== 'Transfer';
+const spentRecurItem = r => -S.transactions.filter(t => inMonth(t) && ((t.category||'').toLowerCase() === r.name.toLowerCase() || (t.category === RECUR && (t.note||'').toLowerCase().startsWith(r.name.toLowerCase())))).reduce((s,t) => s + t.amount, 0);
+function spentRecurring() { const names = new Set(S.recurring.map(r => r.name.toLowerCase())); return -S.transactions.filter(t => inMonth(t) && (t.category === RECUR || names.has((t.category||'').toLowerCase()))).reduce((s,t) => s + t.amount, 0); }
+const interestMo = a => a.apy && !isDebt(a) ? balance(a) * (Math.pow(1 + a.apy, 1/12) - 1) : 0;
+function maturityValue(a) { if (!a.maturity) return null; const yrs = Math.max(0, (parseD(a.maturity) - new Date()) / (365.25*864e5)); return balance(a) * Math.pow(1 + a.apy, yrs); }
 const goalApy = g => acct(g.accountId)?.apy || 0;
 function goalRequired(g) {
   const rem = g.target - g.saved; if (rem <= 0) return 0;
@@ -516,13 +547,14 @@ const acctOptions = (filter) => S.accounts.filter(filter || (() => true)).map(a 
 
 /* ---------- editors ---------- */
 function editIncome(inc) {
-  const isNew = !inc; inc = inc || {id:uid(), name:'', amount:0, freq:'biweekly', active:true, accountId:S.accounts[0]?.id};
+  const isNew = !inc; inc = inc || {id:uid(), name:'', amount:0, freq:'biweekly', active:true, accountId:S.accounts[0]?.id, alloc:{}};
   openForm({ title: isNew ? 'Add income stream' : 'Edit income stream', fields:[
     {k:'name', label:'Name', value:inc.name, ph:'e.g. Paycheck, Side gig, Freelance', req:1},
     {k:'amount', label:'Amount each time (take-home)', type:'money', value:inc.amount || ''},
-    {k:'freq', label:'How often', type:'select', value:inc.freq, options:Object.entries(FREQ).map(([v,o]) => ({v, l:o.l}))},
+    {k:'freq', label:'How often', type:'select', value:inc.freq, options:[...Object.entries(FREQ).map(([v,o]) => ({v, l:o.l})), {v:'oneoff', l:'One-time (bonus, tax refund, gift)'}], hint:'One-time income isn\'t counted in your monthly plan and gets its own split percentages.'},
+    {k:'date', label:'Expected date (one-time only, optional)', type:'date', value:inc.date || ''},
     {k:'accountId', label:'Lands in', type:'select', value:inc.accountId, options:acctOptions()},
-    {k:'active', label:'Count this in my monthly plan', type:'check', value:inc.active !== false},
+    {k:'active', label:'Count this in my monthly plan (regular income)', type:'check', value:inc.active !== false},
   ], onSave: v => { Object.assign(inc, v); if (isNew) S.incomes.push(inc); save(); }, onDelete: isNew ? null : () => { S.incomes = S.incomes.filter(x => x !== inc); save(); } });
 }
 function editLine(kind, line) {
@@ -539,12 +571,12 @@ function editLine(kind, line) {
     onDelete: isNew ? null : () => { S[kind] = S[kind].filter(x => x !== line); save(); } });
 }
 function editRecurring(r) {
-  const isNew = !r; r = r || {id:uid(), name:'', amount:0, freq:'monthly', next:todayISO(), accountId:S.accounts.find(a=>a.type==='checking')?.id, kind:'need', auto:true};
-  openForm({ title: isNew ? 'Add recurring expense' : 'Edit recurring expense', note: isNew ? 'Subscriptions, phone, insurance, car payment… anything that repeats.' : '', fields:[
-    {k:'name', label:'Name', value:r.name, req:1, ph:'Start typing or pick one', list:['Netflix','Spotify','Hulu','Disney+','YouTube Premium','Apple iCloud','Amazon Prime','ChatGPT / AI subscription','Phone bill','Internet','Electric','Water','Gas / utilities','Renters insurance','Car insurance','Health insurance','Car payment','Student loan','Gym membership','Credit card payment']},
+  const isNew = !r; r = r || {id:uid(), name:'', amount:0, freq:'monthly', next:'', accountId:S.accounts.find(a=>a.type==='checking')?.id, kind:'need', auto:true};
+  openForm({ title: isNew ? 'Add recurring monthly expense' : 'Edit recurring expense', note: isNew ? 'Rent, commute, phone, subscriptions, insurance… anything you pay regularly.' : '', fields:[
+    {k:'name', label:'Name', value:r.name, req:1, ph:'Start typing or pick one', list:['Rent','Commute','Groceries','Netflix','Spotify','Hulu','Disney+','YouTube Premium','Apple iCloud','Amazon Prime','ChatGPT / AI subscription','Phone bill','Internet','Electric','Water','Gas / utilities','Renters insurance','Car insurance','Health insurance','Car payment','Student loan','Gym membership','Credit card payment']},
     {k:'amount', label:'Amount each time', type:'money', value:r.amount || '', req:1},
     {k:'freq', label:'Repeats', type:'select', value:r.freq, options:Object.entries(FREQ).map(([v,o]) => ({v, l:o.l}))},
-    {k:'next', label:'Next due date', type:'date', value:r.next},
+    {k:'next', label:'Next due date (optional)', type:'date', value:r.next, hint:'Add a date to see it in Upcoming bills and have it logged automatically.'},
     {k:'accountId', label:'Paid from', type:'select', value:r.accountId, options:acctOptions()},
     {k:'kind', label:'Is it a need or a want?', type:'select', value:r.kind, options:[{v:'need', l:'Need (bills, insurance, phone)'}, {v:'want', l:'Want (streaming, extras)'}]},
     {k:'auto', label:'Log it automatically on the due date', type:'check', value:r.auto},
@@ -583,13 +615,16 @@ function editAccount(a) {
     {k:'name', label:'Name', value:a.name, req:1},
     {k:'type', label:'Type', type:'select', value:a.type, options:Object.entries(ACCT_TYPES).map(([v,l]) => ({v,l}))},
     {k:'start', label:'Starting balance', type:'money', value:a.start, hint:'Your balance before the transactions you log here. Current balance = starting balance + transactions.'},
-    {k:'apy', label:'Interest / expected return (% per year)', type:'number', value:a.apy ? round2(a.apy*100*1000)/1000 : '', hint:'APY for savings, expected annual return for investments.'},
-  ], onSave: v => { v.apy = v.apy / 100; Object.assign(a, v); if (isNew) S.accounts.push(a); save(); },
+    {k:'apy', label:'Interest / expected return (% per year)', type:'number', value:a.apy ? round2(a.apy*100*1000)/1000 : '', hint:'APY for savings, CDs and bonds; expected annual return for investments.'},
+    {k:'maturity', label:'Maturity date (CDs and bonds only)', type:'date', value:a.maturity || ''},
+    {k:'autoInterest', label:'Add estimated interest automatically each month', type:'check', value: a.autoInterest ?? ['savings','bond'].includes(a.type)},
+  ], note: isNew ? 'Tip: to put money in a 5-year bond or CD, add it here with type "CD / Bond", then use Move money on the Overview to transfer from savings.' : '',
+  onSave: v => { v.apy = v.apy / 100; if (v.autoInterest && !a.autoInterest) a.lastInterest = monthKey(new Date()); Object.assign(a, v); if (isNew) S.accounts.push(a); save(); },
      onDelete: isNew ? null : () => { if (S.transactions.some(t => t.accountId === a.id) && !confirm('This account has transactions. They will be deleted too. Continue?')) return; S.transactions = S.transactions.filter(t => t.accountId !== a.id); S.accounts = S.accounts.filter(x => x !== a); save(); } });
 }
 function editTxn(t, preset = {}) {
   const isNew = !t; t = t || Object.assign({id:uid(), date:todayISO(), accountId:S.accounts.find(a=>a.type==='checking')?.id || S.accounts[0]?.id, type:'Expense', category:EVERYDAY, note:'', amount:0}, preset);
-  const cats = [...new Set([EVERYDAY, RECUR, ...S.needs.map(x => x.name), ...S.wants.map(x => x.name)])];
+  const cats = [...new Set([EVERYDAY, RECUR, ...S.recurring.map(x => x.name)])];
   const types = ['Expense','Income','Deposit','Withdrawal','Interest','Transfer','Adjustment'];
   const fields = [
     {k:'type', label:'Type', type:'select', value:t.type, options:types.map(v => ({v, l:v}))},
@@ -624,7 +659,7 @@ const VIEWS = [
   {k:'home', l:'Overview', i:'home'},
   {k:'goals', l:'Goals', i:'goal'},
   {k:'plan', l:'Budget', i:'plan'},
-  {k:'split', l:'Split pay', i:'split'},
+  {k:'split', l:'Split income', i:'split'},
   {k:'activity', l:'Activity', i:'list'},
   {k:'project', l:'Projections', i:'trend'},
   {k:'settings', l:'Settings', i:'gear'},
@@ -647,7 +682,7 @@ function renderApp() {
   </div>`;
   wireCharts();
   applyTheme();
-  if (!CFG || ['synced','signedout','error'].includes(syncState) || !navigator.onLine) { if (runRecurring()) setTimeout(refresh, 0); }
+  if (!CFG || ['synced','signedout','error'].includes(syncState) || !navigator.onLine) { if (runAutomations()) setTimeout(refresh, 0); }
 }
 function refresh() { if (S) renderApp(); }
 function header(title, sub, actions = '') { return `<div class="topbar"><div><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div><div class="row">${actions}</div></div>`; }
@@ -659,37 +694,44 @@ function viewHome() {
   const accts = S.accounts.map(a => ({a, b:balance(a)}));
   const pos = accts.filter(x => !isDebt(x.a) && x.b > 0);
   const active = S.goals.filter(g => g.status === 'active').sort((a,b) => a.priority - b.priority || (a.date||'9').localeCompare(b.date||'9'));
-  const monthBudget = [...S.needs, ...S.wants, {name:RECUR, amount:T.recurring}, {name:EVERYDAY, amount:Math.max(0,T.discretionary)}];
-  const spent = monthBudget.reduce((s,x) => s + spentThisMonth(x.name), 0); const planned = monthBudget.reduce((s,x) => s + num(x.amount), 0);
-  const evSpent = spentThisMonth(EVERYDAY); const now = new Date(); const daysLeft = new Date(now.getFullYear(), now.getMonth()+1, 0).getDate() - now.getDate() + 1;
+  const recSpent = spentRecurring(); const evSpent = spentThisMonth(EVERYDAY);
+  const now = new Date(); const daysLeft = new Date(now.getFullYear(), now.getMonth()+1, 0).getDate() - now.getDate() + 1;
   const evLeft = T.discretionary - evSpent; const up = upcomingRecurring(30);
-  return header(`${greet}${S.settings.name ? ', ' + esc(S.settings.name) : ''}`, new Date().toLocaleDateString('en-US', {weekday:'long', month:'long', day:'numeric', year:'numeric'}) + (CFG ? ` · <span data-syncbadge>${esc(syncLabel())}</span>` : ''), `<button class="btn" data-act="quickadd">${ic('plus')}Transaction</button><button class="btn primary" data-act="nav" data-v="split">${ic('split')}Split a paycheck</button>`) + `
+  const intTotal = S.accounts.reduce((s,a) => s + (['savings','bond','cash','checking'].includes(a.type) ? interestMo(a) : 0), 0);
+  const acctSub = a => { const parts = [ACCT_TYPES[a.type] || '']; if (a.apy) parts.push((a.apy*100).toFixed(2) + '%'); if (a.type === 'bond' && a.maturity) parts.push(`matures ${fmtDate(a.maturity)} → ${fmt(maturityValue(a))}`); else if (a.apy && ['savings','cash','checking','bond'].includes(a.type)) parts.push(`~${fmt(interestMo(a))}/mo interest`); return parts.join(' · '); };
+  return header(`${greet}${S.settings.name ? ', ' + esc(S.settings.name) : ''}`, new Date().toLocaleDateString('en-US', {weekday:'long', month:'long', day:'numeric', year:'numeric'}) + (CFG ? ` · <span data-syncbadge>${esc(syncLabel())}</span>` : ''), `<button class="btn" data-act="quickadd">${ic('plus')}Transaction</button><button class="btn primary" data-act="nav" data-v="split">${ic('split')}Split income</button>`) + `
   <div class="grid g4">
     <div class="card kpi hero"><div class="label">Net worth</div><div class="value num">${fmt(nw)}</div><div class="foot"><span class="${chg>=0?'up':'down'} num">${chg>=0?'▲':'▼'} ${fmt(Math.abs(chg))}</span> since last month</div></div>
-    <div class="card kpi"><div class="label">Monthly income</div><div class="value num">${fmt(T.income)}</div><div class="foot">${S.incomes.filter(i=>i.active!==false).length} income stream${S.incomes.length===1?'':'s'}</div></div>
-    <div class="card kpi"><div class="label">Everyday spending / mo</div><div class="value num ${T.discretionary<0?'down':''}">${fmt(T.discretionary)}</div><div class="foot">${fmt(evLeft)} left this month · ${fmt(Math.max(0,evLeft)/daysLeft)}/day</div></div>
+    <div class="card kpi"><div class="label">Monthly income</div><div class="value num">${fmt(T.income)}</div><div class="foot">${intTotal ? `+ ~${fmt(intTotal)}/mo interest` : `${S.incomes.filter(i=>i.active!==false && i.freq!=='oneoff').length} income stream(s)`}</div></div>
+    <div class="card kpi"><div class="label">Disposable income / mo</div><div class="value num ${T.discretionary<0?'down':''}">${fmt(T.discretionary)}</div><div class="foot">${fmt(evLeft)} left this month · ${fmt(Math.max(0,evLeft)/daysLeft)}/day</div></div>
     <div class="card kpi"><div class="label">Savings rate</div><div class="value num">${pct(T.saveRate)}</div><div class="foot">${fmt(T.investing + T.goals)}/mo to investing &amp; goals</div></div>
   </div>
   <div class="grid g2" style="margin-top:16px">
-    <div class="card"><div class="card-head"><div><h2>Where your net worth lives</h2><p class="hint">Balances by account</p></div><button class="btn sm" data-act="nav" data-v="settings">Manage</button></div>
+    <div class="card"><div class="card-head"><div><h2>Where your net worth lives</h2><p class="hint">Balances by account</p></div><div class="row"><button class="btn sm" data-act="move">Move money</button><button class="btn sm" data-act="nav" data-v="settings">Manage</button></div></div>
       ${segBar(pos.map(x => ({label:x.a.name, value:x.b, color:SERIES[x.a.color % 8]})), null, {noLegend:true})}
-      <div class="list" style="margin-top:14px">${accts.map(x => { const c = change30(x.a); return `<div class="li"><span class="dot" style="background:${SERIES[x.a.color%8]}"></span><div class="grow"><div class="t">${esc(x.a.name)}</div><div class="s">${ACCT_TYPES[x.a.type]||''}${x.a.apy ? ' · ' + (x.a.apy*100).toFixed(2) + '%' : ''}</div></div><div class="amt"><div class="num">${fmt2(x.b)}</div><div class="s num ${c>0?'up':c<0?'down':''}">${c? (c>0?'+':'') + fmt(c) + ' 30d' : '—'}</div></div></div>`; }).join('')}</div>
+      <div class="list" style="margin-top:14px">${accts.map(x => { const c = change30(x.a); return `<div class="li" style="cursor:pointer" data-act="editacct" data-id="${x.a.id}"><span class="dot" style="background:${SERIES[x.a.color%8]}"></span><div class="grow"><div class="t">${esc(x.a.name)}</div><div class="s">${acctSub(x.a)}</div></div><div class="amt"><div class="num">${fmt2(x.b)}</div><div class="s num ${c>0?'up':c<0?'down':''}">${c? (c>0?'+':'') + fmt(c) + ' 30d' : '—'}</div></div></div>`; }).join('')}</div>
     </div>
     <div class="card"><div class="card-head"><div><h2>Where each month's income goes</h2><p class="hint">Your plan for ${fmt(T.income)}/mo</p></div><button class="btn sm" data-act="nav" data-v="plan">Edit plan</button></div>
       ${segBar([
-        {label:'Bills & needs', value:T.needs, color:'var(--s1)'},
-        {label:'Recurring', value:T.recurring, color:'var(--s5)'},
+        {label:'Recurring expenses', value:T.recurring, color:'var(--s1)'},
         {label:'Investing', value:T.investing, color:'var(--s7)'},
         {label:'Goals', value:T.goals, color:'var(--s3)'},
-        {label:'Planned wants', value:T.wants, color:'var(--s4)'},
-        {label:'Everyday spending', value:Math.max(0,T.discretionary), color:'var(--s2)'},
-      ], Math.max(T.income, T.needs+T.recurring+T.investing+T.goals+T.wants))}
-      ${T.unassigned < -0.5 ? `<p class="small" style="margin:12px 0 0"><span class="chip crit">${ic('alert')}Over-planned</span> You've planned ${fmt(-T.unassigned)} more than you earn each month.</p>` : ''}
+        {label:'Disposable income', value:Math.max(0,T.discretionary), color:'var(--s2)'},
+      ], Math.max(T.income, T.recurring+T.investing+T.goals))}
+      ${T.discretionary < -0.5 ? `<p class="small" style="margin:12px 0 0"><span class="chip crit">${ic('alert')}Over-planned</span> You've planned ${fmt(-T.discretionary)} more than you earn each month.</p>` : ''}
       <div class="flow" style="margin-top:14px">
-        <div class="fr"><span class="k">This month's budget spent</span><span class="num">${fmt(spent)} of ${fmt(planned)}</span></div>
+        <div class="fr"><span class="k">Recurring expenses paid this month</span><span class="num">${fmt(recSpent)} of ${fmt(T.recurring)}</span></div>
       </div>
-      ${progress(planned ? spent/planned : 0, spent > planned ? 'var(--crit)' : 'var(--s1)')}
+      ${progress(T.recurring ? recSpent/T.recurring : 0, 'var(--s1)')}
     </div>
+  </div>
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card"><div class="card-head"><div><h2>Disposable income this month</h2><p class="hint">What's left after recurring expenses, investing and goals</p></div><button class="btn sm" data-act="quickexp">${ic('plus')}Log spending</button></div>
+      <div class="row between" style="margin-bottom:8px"><span class="num"><b style="font-size:20px">${fmt(evSpent)}</b> <span class="muted">spent of ${fmt(T.discretionary)}</span></span><span class="chip ${evLeft < 0 ? 'crit' : evLeft < T.discretionary*.2 ? 'warn' : 'good'}">${evLeft < 0 ? fmt(-evLeft) + ' over' : fmt(evLeft) + ' left'}</span></div>
+      ${progress(T.discretionary > 0 ? evSpent / T.discretionary : 0, evLeft < 0 ? 'var(--crit)' : 'var(--s2)', true)}
+      <p class="small muted" style="margin:10px 0 0">${evLeft > 0 ? `You can spend about <b>${fmt(evLeft/daysLeft)}</b> a day for the ${daysLeft} days left this month.` : 'You are past this month\'s disposable income.'}</p></div>
+    <div class="card"><div class="card-head"><div><h2>Upcoming bills</h2><p class="hint">Next 30 days · ${fmt(T.recurring)}/mo of recurring expenses</p></div><button class="btn sm" data-act="addrecur">${ic('plus')}Add</button></div>
+      <div class="list">${up.map(r => `<div class="li" style="cursor:pointer" data-act="editrecur" data-id="${r.id}"><div class="grow"><div class="t">${esc(r.name)}</div><div class="s">${fmtDate(r.next)}${r.auto ? ' · auto-logs' : ''}</div></div><div class="amt num">${fmt2(r.amount)}</div></div>`).join('') || `<div class="empty small">Give your recurring expenses a due date to see them here.</div>`}</div></div>
   </div>
   <div class="grid g2" style="margin-top:16px">
     <div class="card"><div class="card-head"><div><h2>Goals</h2><p class="hint">${active.length} active · ${fmt(T.goals)}/mo committed</p></div><button class="btn sm" data-act="nav" data-v="goals">All goals</button></div>
@@ -697,32 +739,24 @@ function viewHome() {
     </div>
     <div class="card"><h2>Insights</h2><p class="hint">What deserves your attention</p><div>${insights().map(x => `<div class="insight"><div class="ic ${x.k}">${ic(x.i)}</div><div class="tx"><b>${x.t}</b><span class="muted">${x.d}</span></div></div>`).join('')}</div></div>
   </div>
-  <div class="grid g2" style="margin-top:16px">
-    <div class="card"><div class="card-head"><div><h2>Everyday spending this month</h2><p class="hint">What's left after needs, recurring, savings and wants</p></div><button class="btn sm" data-act="quickexp">${ic('plus')}Log spending</button></div>
-      <div class="row between" style="margin-bottom:8px"><span class="num"><b style="font-size:20px">${fmt(evSpent)}</b> <span class="muted">of ${fmt(T.discretionary)}</span></span><span class="chip ${evLeft < 0 ? 'crit' : evLeft < T.discretionary*.2 ? 'warn' : 'good'}">${evLeft < 0 ? fmt(-evLeft) + ' over' : fmt(evLeft) + ' left'}</span></div>
-      ${progress(T.discretionary > 0 ? evSpent / T.discretionary : 0, evLeft < 0 ? 'var(--crit)' : 'var(--s2)', true)}
-      <p class="small muted" style="margin:10px 0 0">${evLeft > 0 ? `You can spend about <b>${fmt(evLeft/daysLeft)}</b> a day for the ${daysLeft} days left this month.` : 'You are past this month\'s everyday budget.'}</p></div>
-    <div class="card"><div class="card-head"><div><h2>Upcoming recurring</h2><p class="hint">Next 30 days · ${fmt(T.recurring)}/mo total</p></div><button class="btn sm" data-act="addrecur">${ic('plus')}Add</button></div>
-      <div class="list">${up.map(r => `<div class="li" style="cursor:pointer" data-act="editrecur" data-id="${r.id}"><div class="grow"><div class="t">${esc(r.name)}</div><div class="s">${fmtDate(r.next)}${r.auto ? ' · auto-logs' : ''}</div></div><div class="amt num">${fmt2(r.amount)}</div></div>`).join('') || `<div class="empty small">${S.recurring.length ? 'Nothing due in the next 30 days.' : 'Add subscriptions and bills that repeat.'}</div>`}</div></div>
-  </div>
   <div class="card" style="margin-top:16px"><h2>Net worth trend</h2><p class="hint">Last 12 months, from your starting balances and logged transactions</p>${lineChart('nw', hist, {name:'Net worth', aria:'Net worth over the last 12 months'})}</div>`;
 }
 function insights() {
   const out = []; const T = totals();
-  if (T.disposable < 0) out.push({k:'crit', i:'alert', t:'Your plan is over budget', d:`Bills, investing and goals add up to ${fmt(-T.disposable)} more than your income each month.`});
-  else { const ev = spentThisMonth(EVERYDAY); if (ev > T.discretionary) out.push({k:'crit', i:'alert', t:`Everyday spending is ${fmt(ev - T.discretionary)} over`, d:`${fmt(ev)} spent of ${fmt(T.discretionary)} this month.`}); }
+  if (T.discretionary < 0) out.push({k:'crit', i:'alert', t:'Your plan is over budget', d:`Recurring expenses, investing and goals add up to ${fmt(-T.discretionary)} more than your income each month.`});
+  else { const ev = spentThisMonth(EVERYDAY); if (ev > T.discretionary) out.push({k:'crit', i:'alert', t:`Disposable spending is ${fmt(ev - T.discretionary)} over`, d:`${fmt(ev)} spent of ${fmt(T.discretionary)} this month.`}); }
   const behind = S.goals.filter(g => g.status === 'active' && ['warn','crit'].includes(goalStatus(g).k));
   behind.forEach(g => out.push({k:goalStatus(g).k, i:'alert', t:`${esc(g.name)} needs ${fmt(goalRequired(g))}/mo`, d:`You're planning ${fmt(g.monthly)}/mo. At that pace you'd finish ${goalFinish(g) != null ? fmtMonth(addMonths(new Date(), goalFinish(g))) : 'never'} instead of ${fmtDate(g.date)}.`}));
   const roth = S.investing.filter(x => /roth/i.test(x.name)).reduce((s,x) => s + num(x.amount), 0);
   if (roth > 0) { const yr = roth * 12, lim = S.settings.rothLimit; if (yr < lim - 1) out.push({k:'info', i:'trend', t:`${fmt(lim - yr)} of Roth IRA room left per year`, d:`You're contributing ${fmt(yr)}/yr of the ${fmt(lim)} limit. Adding ${fmt((lim - yr)/12)}/mo would max it out.`}); else out.push({k:'good', i:'check', t:'Roth IRA is maxed', d:`${fmt(yr)}/yr meets the ${fmt(lim)} limit.`}); }
-  S.accounts.filter(a => a.type === 'savings').forEach(a => { const u = unassignedIn(a); if (u > 50 && S.goals.some(g => g.accountId === a.id)) out.push({k:'info', i:'spark', t:`${fmt(u)} in ${esc(a.name)} isn't earmarked`, d:'Assign it to a goal to get there faster.'}); if (u < -1) out.push({k:'crit', i:'alert', t:`Goals in ${esc(a.name)} exceed its balance`, d:`Goals claim ${fmt(-u)} more than the account holds. Update balances or goal amounts.`}); });
-  const ef = S.goals.find(g => /emergency/i.test(g.name)); const burn = T.needs + T.recurring + T.wants + Math.max(0, T.discretionary);
-  if (ef && burn > 0) { const m = ef.saved / burn; out.push({k: m >= 3 ? 'good' : 'warn', i: m >= 3 ? 'check' : 'alert', t:`Emergency fund covers ${m.toFixed(1)} months`, d:`Based on ${fmt(burn)}/mo of needs and spending. 3 to 6 months is the usual target.`}); }
-  [...S.needs, ...S.wants, {name:RECUR, amount:T.recurring}].forEach(x => { const sp = spentThisMonth(x.name); if (num(x.amount) > 0 && sp > num(x.amount)) out.push({k:'crit', i:'alert', t:`Over budget on ${esc(x.name)}`, d:`${fmt(sp)} spent of ${fmt(x.amount)} this month.`}); });
+  S.accounts.filter(a => ['savings','bond'].includes(a.type)).forEach(a => { const u = unassignedIn(a); if (u > 50 && S.goals.some(g => g.accountId === a.id)) out.push({k:'info', i:'spark', t:`${fmt(u)} in ${esc(a.name)} isn't earmarked`, d:'Assign it to a goal to get there faster.'}); if (u < -1) out.push({k:'crit', i:'alert', t:`Goals in ${esc(a.name)} exceed its balance`, d:`Goals claim ${fmt(-u)} more than the account holds. Update balances or goal amounts.`}); });
+  S.accounts.filter(a => a.type === 'bond' && a.maturity).forEach(a => { const m = monthsUntil(a.maturity); if (m <= 2) out.push({k:'info', i:'info', t:`${esc(a.name)} matures ${fmtDate(a.maturity)}`, d:`Worth about ${fmt(maturityValue(a))}. Decide whether to roll it over or move it.`}); });
+  const ef = S.goals.find(g => /emergency/i.test(g.name)); const burn = T.recurring + Math.max(0, T.discretionary);
+  if (ef && burn > 0) { const m = ef.saved / burn; out.push({k: m >= 3 ? 'good' : 'warn', i: m >= 3 ? 'check' : 'alert', t:`Emergency fund covers ${m.toFixed(1)} months`, d:`Based on ${fmt(burn)}/mo of expenses and spending. 3 to 6 months is the usual target.`}); }
+  S.recurring.filter(r => r.freq === 'monthly').forEach(r => { const sp = spentRecurItem(r); if (r.amount > 0 && sp > r.amount + 0.5) out.push({k:'warn', i:'alert', t:`${esc(r.name)} cost more than planned`, d:`${fmt(sp)} this month vs ${fmt(r.amount)} planned.`}); });
   if (!out.length) out.push({k:'good', i:'check', t:'Everything looks on track', d:'Nice work. Keep logging and check back after payday.'});
   return out.slice(0, 6);
 }
-
 function viewGoals() {
   const T = totals();
   const goals = [...S.goals].sort((a,b) => ({active:0,paused:1,done:2}[a.status] - {active:0,paused:1,done:2}[b.status]) || a.priority - b.priority || (a.date||'9').localeCompare(b.date||'9'));
@@ -750,7 +784,7 @@ function viewGoals() {
     <div class="card kpi"><div class="label">Saved toward active goals</div><div class="value num">${fmt(sv)}</div><div class="foot">${pct(tgt ? sv/tgt : 0)} of ${fmt(tgt)}</div></div>
     <div class="card kpi"><div class="label">You plan to save</div><div class="value num">${fmt(T.goals)}<span class="small muted">/mo</span></div><div class="foot">across active goals</div></div>
     <div class="card kpi"><div class="label">Required to hit every date</div><div class="value num ${T.goals + 0.5 < reqTotal ? 'down' : ''}">${fmt(reqTotal)}<span class="small muted">/mo</span></div><div class="foot">${T.goals + 0.5 >= reqTotal ? 'You are covering it' : fmt(reqTotal - T.goals) + '/mo short'}</div></div>
-    <div class="card kpi"><div class="label">Everyday spending money</div><div class="value num">${fmt(T.discretionary)}<span class="small muted">/mo</span></div><div class="foot">raise a goal and this shrinks</div></div>
+    <div class="card kpi"><div class="label">Disposable income</div><div class="value num">${fmt(T.discretionary)}<span class="small muted">/mo</span></div><div class="foot">raise a goal and this shrinks</div></div>
   </div>
   ${unas.filter(x => Math.abs(x.u) > 1).map(x => `<div class="card" style="margin-top:16px;padding:14px 18px"><div class="row between"><div>${x.u > 0 ? `<b class="num">${fmt2(x.u)}</b> in ${esc(x.a.name)} isn't assigned to a goal.` : `<span class="chip crit">${ic('alert')}Heads up</span> Goals in ${esc(x.a.name)} claim <b class="num">${fmt2(-x.u)}</b> more than its balance.`}</div>${x.u > 0 ? `<button class="btn sm" data-act="assign" data-id="${x.a.id}">Assign to a goal</button>` : ''}</div></div>`).join('')}
   <div class="grid g3" style="margin-top:16px">${goals.map(goalCard).join('') || '<div class="card empty span2">No goals yet.</div>'}</div>
@@ -777,80 +811,102 @@ function goalCard(g) {
 
 function viewPlan() {
   const T = totals();
-  const rule = T.income ? [{l:'Needs', v:(T.needs + T.recurNeed) / T.income, t:.5}, {l:'Wants', v:(T.wants + T.recurring - T.recurNeed + Math.max(0,T.discretionary)) / T.income, t:.3}, {l:'Saving & investing', v:(T.goals + T.investing)/T.income, t:.2}] : [];
-  const lineRow = (kind, x, tracked) => { const sp = tracked ? spentThisMonth(x.name) : 0; const a = num(x.amount); return `<div class="li" style="cursor:pointer" data-act="editline" data-kind="${kind}" data-id="${x.id}"><div class="grow"><div class="t">${esc(x.name)}</div>${tracked ? `<div style="margin:6px 0 3px">${progress(a ? sp/a : 0, sp > a ? 'var(--crit)' : 'var(--s1)')}</div><div class="s num">${fmt(sp)} spent this month${a ? ` · ${sp > a ? '<span class="down">' + fmt(sp - a) + ' over</span>' : fmt(a - sp) + ' left'}` : ''}</div>` : `<div class="s">${x.accountId ? '→ ' + esc(acctName(x.accountId)) : ''}${x.external ? ' · payroll deduction' : ''}</div>`}</div><div class="amt num">${fmt2(a)}</div></div>`; };
-  const section = (kind, title, hint, tracked) => `<div class="card"><div class="card-head"><div><h2>${title}</h2><p class="hint">${hint}</p></div><button class="btn sm" data-act="addline" data-kind="${kind}">${ic('plus')}Add</button></div><div class="list">${S[kind].map(x => lineRow(kind, x, tracked)).join('') || '<div class="empty small">Nothing here yet.</div>'}</div><div class="row between" style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px;font-weight:650"><span>Total</span><span class="num">${fmt2(S[kind].reduce((s,x)=>s+num(x.amount),0))}/mo</span></div></div>`;
-  return header('Budget & monthly plan', 'Income in, every dollar given a job', `<button class="btn" data-act="addrecur">${ic('plus')}Recurring expense</button><button class="btn primary" data-act="addincome">${ic('plus')}Income stream</button>`) + `
+  const rule = T.income ? [{l:'Needs', v:T.recurNeed / T.income, t:.5}, {l:'Wants', v:(T.recurring - T.recurNeed + Math.max(0,T.discretionary)) / T.income, t:.3}, {l:'Saving & investing', v:(T.goals + T.investing)/T.income, t:.2}] : [];
+  const evSp = spentThisMonth(EVERYDAY);
+  const regular = S.incomes.filter(i => i.freq !== 'oneoff'), oneoff = S.incomes.filter(i => i.freq === 'oneoff');
+  const recRow = r => { const sp = spentRecurItem(r); const m = recurMonthly(r); const monthly = r.freq === 'monthly';
+    return `<div class="li" style="cursor:pointer" data-act="editrecur" data-id="${r.id}"><div class="grow"><div class="t">${esc(r.name)} ${r.kind === 'want' ? '<span class="chip">want</span>' : ''}</div><div class="s num">${monthly ? '' : fmt2(r.amount) + ' ' + (FREQ[r.freq]?.l || '').toLowerCase() + ' · '}${r.next ? 'next ' + fmtDate(r.next) + (r.auto ? ' · auto-logs' : '') : 'no due date'}${monthly ? ' · ' + (sp >= m - 0.005 && m > 0 ? '<span class="up">paid ✓</span>' : fmt(sp) + ' paid') : ''}</div></div><div class="amt num">${fmt2(m)}${monthly ? '' : '<div class="s">per month</div>'}</div></div>`; };
+  const incRow = i => `<div class="li" style="cursor:pointer" data-act="editincome" data-id="${i.id}"><div class="grow"><div class="t">${esc(i.name)} ${i.active === false && i.freq !== 'oneoff' ? '<span class="chip">Not counted</span>' : ''}</div><div class="s num">${i.freq === 'oneoff' ? (i.date ? 'expected ' + fmtDate(i.date) : 'one-time') + ' · ' + (Object.values(i.alloc||{}).some(v => v > 0) ? 'custom split set' : 'split not set yet') : fmt2(i.amount) + ' · ' + (FREQ[i.freq]?.l || '')} → ${esc(acctName(i.accountId))}</div></div><div class="amt num">${i.freq === 'oneoff' ? fmt2(i.amount) + `<div class="s"><a href="#" data-act="splitthis" data-id="${i.id}">Split it</a></div>` : fmt2(incomeMonthly(i)) + '<div class="s">per month</div>'}</div></div>`;
+  const total = v => `<div class="row between" style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px;font-weight:650"><span>Total</span><span class="num">${fmt2(v)}/mo</span></div>`;
+  return header('Budget & monthly plan', 'Income in, every dollar given a job', `<button class="btn" data-act="addrecur">${ic('plus')}Recurring expense</button><button class="btn primary" data-act="addincome">${ic('plus')}Income</button>`) + `
   <div class="grid g2">
-    <div class="card"><h2>Your everyday spending money</h2><p class="hint">Income minus everything you've planned. Whatever's left is yours to spend, no tracking categories needed.</p>
+    <div class="card"><h2>Monthly disposable income</h2><p class="hint">Whatever is left after every recurring expense, investment and goal. It updates automatically when you change anything else.</p>
       <div class="flow">
         <div class="fr"><span class="k"><span class="dot" style="background:var(--s6)"></span>Income</span><span class="num">${fmt2(T.income)}</span></div>
-        <div class="fr"><span class="k"><span class="dot" style="background:var(--s1)"></span>Bills &amp; needs</span><span class="num">−${fmt2(T.needs)}</span></div>
-        <div class="fr"><span class="k"><span class="dot" style="background:var(--s5)"></span>Recurring expenses</span><span class="num">−${fmt2(T.recurring)}</span></div>
+        <div class="fr"><span class="k"><span class="dot" style="background:var(--s1)"></span>Recurring monthly expenses</span><span class="num">−${fmt2(T.recurring)}</span></div>
         <div class="fr"><span class="k"><span class="dot" style="background:var(--s7)"></span>Investing</span><span class="num">−${fmt2(T.investing)}</span></div>
         <div class="fr"><span class="k"><span class="dot" style="background:var(--s3)"></span>Goal savings</span><span class="num">−${fmt2(T.goals)}</span></div>
-        <div class="fr"><span class="k"><span class="dot" style="background:var(--s4)"></span>Planned wants</span><span class="num">−${fmt2(T.wants)}</span></div>
-        <div class="fr total"><span class="k" style="color:var(--text)"><span class="dot" style="background:var(--s2)"></span>Everyday spending</span><span class="num ${T.discretionary<0?'down':''}">${fmt2(T.discretionary)}</span></div>
+        <div class="fr total"><span class="k" style="color:var(--text)"><span class="dot" style="background:var(--s2)"></span>Disposable income</span><span class="num ${T.discretionary<0?'down':''}">${fmt2(T.discretionary)}</span></div>
       </div>
-      ${T.discretionary < 0 ? `<p class="small"><span class="chip crit">${ic('alert')}Over-planned</span> Your plan is ${fmt(-T.discretionary)}/mo more than you earn.</p>` : `<p class="small muted" style="margin:10px 0 6px">About ${fmt(T.discretionary / (52/12))}/week or ${fmt(T.discretionary * 12 / 365, 2)}/day. Spent this month: <b>${fmt(spentThisMonth(EVERYDAY))}</b>.</p>${progress(T.discretionary ? spentThisMonth(EVERYDAY) / T.discretionary : 0, spentThisMonth(EVERYDAY) > T.discretionary ? 'var(--crit)' : 'var(--s2)')}`}
+      ${T.discretionary < 0 ? `<p class="small"><span class="chip crit">${ic('alert')}Over-planned</span> Your plan is ${fmt(-T.discretionary)}/mo more than you earn.</p>` : `<p class="small muted" style="margin:10px 0 6px">About ${fmt(T.discretionary / (52/12))}/week or ${fmt(T.discretionary * 12 / 365, 2)}/day. Spent this month: <b>${fmt(evSp)}</b>.</p>${progress(T.discretionary ? evSp / T.discretionary : 0, evSp > T.discretionary ? 'var(--crit)' : 'var(--s2)')}`}
     </div>
-    <div class="card"><div class="card-head"><div><h2>Income streams</h2><p class="hint">Converted to a monthly amount</p></div><button class="btn sm" data-act="addincome">${ic('plus')}Add</button></div>
-      <div class="list">${S.incomes.map(i => `<div class="li" style="cursor:pointer" data-act="editincome" data-id="${i.id}"><div class="grow"><div class="t">${esc(i.name)} ${i.active === false ? '<span class="chip">Not counted</span>' : ''}</div><div class="s num">${fmt2(i.amount)} · ${FREQ[i.freq]?.l || ''} → ${esc(acctName(i.accountId))}</div></div><div class="amt num">${fmt2(incomeMonthly(i))}<div class="s">per month</div></div></div>`).join('') || '<div class="empty small">Add your paycheck and any side income.</div>'}</div>
-      ${rule.length ? `<h2 style="margin-top:18px">50 / 30 / 20 check</h2><p class="hint">How your plan compares to the classic split</p>${rule.map(r => `<div style="margin-bottom:10px"><div class="row between small"><span>${r.l}</span><span class="num"><b>${pct(r.v)}</b> <span class="muted">target ${pct(r.t)}</span></span></div>${progress(r.v, 'var(--s1)')}</div>`).join('')}` : ''}
+    <div class="card"><div class="card-head"><div><h2>Income</h2><p class="hint">Regular income is converted to a monthly amount</p></div><button class="btn sm" data-act="addincome">${ic('plus')}Add</button></div>
+      <div class="list">${regular.map(incRow).join('') || '<div class="empty small">Add your paycheck and any side income.</div>'}</div>
+      <h2 style="margin-top:16px">One-time income</h2><p class="hint">Bonuses, tax refunds, gifts. Not part of your monthly plan; each has its own split.</p>
+      <div class="list">${oneoff.map(incRow).join('') || '<div class="empty small" style="padding:10px">None yet. Add one with + Add and choose "One-time".</div>'}</div>
+      ${rule.length ? `<h2 style="margin-top:16px">50 / 30 / 20 check</h2><p class="hint">How your plan compares to the classic split</p>${rule.map(r => `<div style="margin-bottom:10px"><div class="row between small"><span>${r.l}</span><span class="num"><b>${pct(r.v)}</b> <span class="muted">target ${pct(r.t)}</span></span></div>${progress(r.v, 'var(--s1)')}</div>`).join('')}` : ''}
     </div>
   </div>
   <div class="grid g2" style="margin-top:16px">
-    ${section('needs', 'Bills & needs', 'Fixed monthly costs. Tag expenses with these to track spending.', true)}
-    <div class="card"><div class="card-head"><div><h2>Recurring expenses</h2><p class="hint">Subscriptions and repeating bills. They all roll into one "${RECUR}" category and can log themselves on their due date.</p></div><button class="btn sm primary" data-act="addrecur">${ic('plus')}Add</button></div>
-      <div class="list">${[...S.recurring].sort((a,b) => (a.next||'9').localeCompare(b.next||'9')).map(r => `<div class="li" style="cursor:pointer" data-act="editrecur" data-id="${r.id}"><div class="grow"><div class="t">${esc(r.name)} ${r.kind === 'want' ? '<span class="chip">want</span>' : ''}</div><div class="s num">${fmt2(r.amount)} ${FREQ[r.freq]?.l.toLowerCase()} · next ${r.next ? fmtDate(r.next) : '—'}${r.auto ? ' · auto-logs' : ''}</div></div><div class="amt num">${fmt2(recurMonthly(r))}<div class="s">per month</div></div></div>`).join('') || '<div class="empty small">Nothing yet. Add Netflix, your phone bill, insurance…</div>'}</div>
-      <div style="margin-top:8px">${(() => { const sp = spentThisMonth(RECUR); return `<div class="row between small muted" style="margin-bottom:4px"><span>Paid this month</span><span class="num">${fmt(sp)} of ${fmt(T.recurring)}</span></div>${progress(T.recurring ? sp / T.recurring : 0, 'var(--s5)')}`; })()}</div>
-      <div class="row between" style="border-top:1px solid var(--border);padding-top:10px;margin-top:10px;font-weight:650"><span>Total</span><span class="num">${fmt2(T.recurring)}/mo</span></div></div>
-    ${section('wants', 'Planned wants', 'Things you budget for on purpose (a hobby, concerts, a trip fund). Optional.', true)}
-    ${section('investing', 'Investing', 'Retirement and brokerage contributions.', false)}
+    <div class="card span2"><div class="card-head"><div><h2>Recurring monthly expenses</h2><p class="hint">Rent, commute, subscriptions, insurance. Yearly or weekly items are converted to a monthly amount. In a paycheck split these show up as one line.</p></div><button class="btn sm primary" data-act="addrecur">${ic('plus')}Add</button></div>
+      <div class="list">${[...S.recurring].sort((a,b) => recurMonthly(b) - recurMonthly(a)).map(recRow).join('') || '<div class="empty small">Nothing yet. Add rent, commute, your phone bill…</div>'}</div>
+      <div style="margin-top:8px"><div class="row between small muted" style="margin-bottom:4px"><span>Paid this month</span><span class="num">${fmt(spentRecurring())} of ${fmt(T.recurring)}</span></div>${progress(T.recurring ? spentRecurring() / T.recurring : 0, 'var(--s1)')}</div>
+      ${total(T.recurring)}</div>
+    <div class="card"><div class="card-head"><div><h2>Investing</h2><p class="hint">Retirement and brokerage contributions</p></div><button class="btn sm" data-act="addline" data-kind="investing">${ic('plus')}Add</button></div>
+      <div class="list">${S.investing.map(x => `<div class="li" style="cursor:pointer" data-act="editline" data-kind="investing" data-id="${x.id}"><div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${x.accountId ? '→ ' + esc(acctName(x.accountId)) : ''}${x.external ? ' · payroll deduction' : ''}</div></div><div class="amt num">${fmt2(x.amount)}</div></div>`).join('') || '<div class="empty small">Nothing here yet.</div>'}</div>${total(T.investing)}</div>
     <div class="card"><div class="card-head"><div><h2>Goal savings</h2><p class="hint">Set on each goal</p></div><button class="btn sm" data-act="nav" data-v="goals">Goals</button></div>
-      <div class="list">${S.goals.filter(g=>g.status==='active').map(g => `<div class="li"><div class="grow"><div class="t">${esc(g.name)}</div><div class="s">→ ${esc(acctName(g.accountId))}</div></div><div class="amt num">${fmt2(g.monthly)}</div></div>`).join('') || '<div class="empty small">No active goals.</div>'}</div>
-      <div class="row between" style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px;font-weight:650"><span>Total</span><span class="num">${fmt2(T.goals)}/mo</span></div></div>
+      <div class="list">${S.goals.filter(g=>g.status==='active').map(g => `<div class="li"><div class="grow"><div class="t">${esc(g.name)}</div><div class="s">→ ${esc(acctName(g.accountId))}</div></div><div class="amt num">${fmt2(g.monthly)}</div></div>`).join('') || '<div class="empty small">No active goals.</div>'}</div>${total(T.goals)}</div>
   </div>`;
 }
 
+function splitTargets() {
+  return [
+    ...S.goals.filter(g => g.status !== 'done' && g.saved < g.target).map(g => ({key:'g'+g.id, label:g.name, group:'Goal', accountId:g.accountId, goalId:g.id})),
+    ...S.accounts.filter(a => ['savings','bond','investment','retirement'].includes(a.type)).map(a => ({key:'a'+a.id, label:a.name, group:ACCT_TYPES[a.type].split(' ')[0], accountId:a.id})),
+    ...(S.recurring.length ? [{key:'recur', label:RECUR, group:'Expenses'}] : []),
+  ];
+}
 function splitPlan(amount, incomeId) {
-  // Proportional to monthly plan; amount = one deposit (e.g. one paycheck)
-  const T = totals(); const inc = S.incomes.find(i => i.id === incomeId);
-  const perMonth = T.income || 1; const share = amount / perMonth;
-  const rows = [];
-  S.needs.forEach(x => rows.push({key:'n'+x.id, label:x.name, group:'Bills', accountId:x.accountId || inc?.accountId, amt:num(x.amount)*share}));
-  S.investing.filter(x => !x.external).forEach(x => rows.push({key:'i'+x.id, label:x.name, group:'Investing', accountId:x.accountId, amt:num(x.amount)*share}));
-  S.goals.filter(g => g.status === 'active' && g.monthly > 0).forEach(g => rows.push({key:'g'+g.id, label:g.name, group:'Goal', accountId:g.accountId, goalId:g.id, amt:g.monthly*share}));
-  if (T.recurring) rows.push({key:'recur', label:RECUR, group:'Recurring', accountId:inc?.accountId, amt:T.recurring*share});
-  S.wants.forEach(x => rows.push({key:'w'+x.id, label:x.name, group:'Want', accountId:inc?.accountId, amt:num(x.amount)*share}));
-  rows.forEach(r => { if (UI.splitOverrides[r.key] != null) r.amt = UI.splitOverrides[r.key]; r.amt = round2(r.amt); });
+  const T = totals(); const inc = S.incomes.find(i => i.id === incomeId); const home = inc?.accountId; const rows = [];
+  if (inc?.freq === 'oneoff') {
+    const alloc = inc.alloc || {};
+    splitTargets().forEach(d => { const p = num(alloc[d.key]); if (p > 0) rows.push({...d, accountId:d.accountId || home, pct:p, amt:amount * p / 100}); });
+  } else {
+    const share = amount / (T.income || 1);
+    if (T.recurring) rows.push({key:'recur', label:RECUR, group:'Expenses', accountId:home, amt:T.recurring * share});
+    S.investing.filter(x => !x.external).forEach(x => rows.push({key:'i'+x.id, label:x.name, group:'Investing', accountId:x.accountId, amt:num(x.amount) * share}));
+    S.goals.filter(g => g.status === 'active' && g.monthly > 0).forEach(g => rows.push({key:'g'+g.id, label:g.name, group:'Goal', accountId:g.accountId, goalId:g.id, amt:g.monthly * share}));
+    rows.forEach(r => { if (UI.splitOverrides[r.key] != null) r.amt = UI.splitOverrides[r.key]; });
+  }
+  rows.forEach(r => r.amt = round2(r.amt));
   const used = rows.reduce((s,r) => s + r.amt, 0);
-  rows.push({key:'rest', label:EVERYDAY, sub:'stays in ' + acctName(inc?.accountId), group:'Everyday', accountId:inc?.accountId, amt:round2(amount - used), rest:true});
+  rows.push({key:'rest', label:'Disposable income', sub:'stays in ' + acctName(home), group:'Leftover', accountId:home, amt:round2(amount - used), rest:true});
   return rows;
 }
 function viewSplit() {
-  const incs = S.incomes; const inc = incs.find(i => i.id === UI.splitIncome) || incs[0];
-  if (!inc) return header('Split a paycheck', '') + `<div class="card empty">Add an income stream first in <a href="#" data-act="nav" data-v="plan">Budget</a>.</div>`;
-  UI.splitIncome = inc.id;
+  const incs = S.incomes; const inc = incs.find(i => i.id === UI.splitIncome) || incs.find(i => i.freq !== 'oneoff') || incs[0];
+  if (!inc) return header('Split income', '') + `<div class="card empty">Add an income stream first in <a href="#" data-act="nav" data-v="plan">Budget</a>.</div>`;
+  UI.splitIncome = inc.id; const one = inc.freq === 'oneoff';
   const amount = UI.splitAmt ?? num(inc.amount);
-  const rows = splitPlan(amount, inc.id);
+  const rows = splitPlan(amount, inc.id); const rest = rows.at(-1);
   const ext = S.investing.filter(x => x.external);
   const byAcct = {}; rows.forEach(r => { if (!r.accountId || r.amt === 0) return; byAcct[r.accountId] = (byAcct[r.accountId] || 0) + r.amt; });
-  return header('Split a paycheck', 'Divide any deposit across bills, investing, goals and spending, based on your monthly plan') + `
+  let table;
+  if (one) {
+    const alloc = inc.alloc || {}; const pSum = Object.values(alloc).reduce((s,v) => s + num(v), 0);
+    table = `<div class="scroll-x"><table class="tbl"><thead><tr><th>Destination</th><th class="hide-sm">Type</th><th class="r">%</th><th class="r">Amount</th></tr></thead><tbody>
+      ${splitTargets().map(d => { const p = num(alloc[d.key]); return `<tr><td>${esc(d.label)}</td><td class="hide-sm"><span class="chip">${esc(d.group)}</span></td><td class="r"><input class="inp inline num" style="width:76px;text-align:right" inputmode="decimal" data-act="splitPct" data-key="${d.key}" value="${p || ''}" placeholder="0"></td><td class="r num">${fmt2(amount * p / 100)}</td></tr>`; }).join('')}
+      <tr><td>Disposable income<div class="small muted">${esc(rest.sub)}</div></td><td class="hide-sm"><span class="chip">Leftover</span></td><td class="r num muted">${round2(100 - pSum)}%</td><td class="r"><b class="num ${rest.amt<0?'down':''}">${fmt2(rest.amt)}</b></td></tr>
+      </tbody></table></div><p class="small muted">Percentages are saved for <b>${esc(inc.name)}</b>, so next time it splits the same way.</p>`;
+  } else {
+    table = `<div class="scroll-x"><table class="tbl"><thead><tr><th>Destination</th><th class="hide-sm">Type</th><th class="r hide-sm">Share</th><th class="r">Amount</th></tr></thead><tbody>
+      ${rows.map(r => `<tr><td>${esc(r.label)}${r.sub ? `<div class="small muted">${esc(r.sub)}</div>` : ''}${r.key === 'recur' ? `<div class="small muted">${S.recurring.length} items · <a href="#" data-act="nav" data-v="plan">see breakdown</a></div>` : ''}</td><td class="hide-sm"><span class="chip">${r.group}</span></td><td class="r num muted hide-sm">${pct(amount ? r.amt/amount : 0, 1)}</td><td class="r">${r.rest ? `<b class="num ${r.amt<0?'down':''}">${fmt2(r.amt)}</b>` : `<input class="inp inline num" style="width:110px;text-align:right" inputmode="decimal" data-act="splitRow" data-key="${r.key}" value="${r.amt.toFixed(2)}">`}</td></tr>`).join('')}
+      </tbody></table></div>`;
+  }
+  return header('Split income', 'Divide a paycheck or a one-time deposit across expenses, investing, goals and spending') + `
   <div class="grid g2">
-    <div class="card"><h2>1. What came in?</h2><p class="hint">Pick the income and enter the actual amount. Windfalls work too.</p>
-      <div class="field"><label>Income stream</label><select class="inp" data-act="splitInc">${incs.map(i => `<option value="${i.id}" ${i===inc?'selected':''}>${esc(i.name)} (${fmt2(i.amount)})</option>`).join('')}</select></div>
+    <div class="card"><h2>1. What came in?</h2><p class="hint">Pick the income and enter the actual amount.</p>
+      <div class="field"><label>Income</label><select class="inp" data-act="splitInc">${incs.map(i => `<option value="${i.id}" ${i===inc?'selected':''}>${esc(i.name)}${i.freq === 'oneoff' ? ' (one-time)' : ''} · ${fmt2(i.amount)}</option>`).join('')}</select></div>
       <div class="field"><label>Amount received</label><input class="inp num" inputmode="decimal" data-act="splitAmt" value="${amount}"></div>
       <div class="field"><label>Date</label><input class="inp" type="date" id="splitDate" value="${todayISO()}"></div>
-      ${ext.length ? `<p class="small muted">Not included (taken out before pay): ${ext.map(x => esc(x.name)).join(', ')}.</p>` : ''}
+      <p class="small muted">${one ? 'One-time income uses its own percentages. Set them on the right.' : 'Regular income follows your monthly plan.'} <a href="#" data-act="addincome">Add a one-time income</a></p>
+      ${ext.length && !one ? `<p class="small muted">Not included (taken out before pay): ${ext.map(x => esc(x.name)).join(', ')}.</p>` : ''}
       <h2 style="margin-top:14px">Where it lands</h2><p class="hint">Deposits per account when you log this split</p>
       <div class="list">${Object.entries(byAcct).map(([id,v]) => `<div class="li"><span class="dot" style="background:${SERIES[(acct(id)?.color||0)%8]}"></span><div class="grow t">${esc(acctName(id))}</div><div class="amt num">${fmt2(v)}</div></div>`).join('')}</div>
     </div>
-    <div class="card"><div class="card-head"><div><h2>2. Review the split</h2><p class="hint">Amounts follow your plan. Tap an amount to change it for this deposit only.</p></div><button class="btn sm" data-act="splitReset">Reset</button></div>
-      <div class="scroll-x"><table class="tbl"><thead><tr><th>Destination</th><th class="hide-sm">Type</th><th class="r hide-sm">Share</th><th class="r">Amount</th></tr></thead><tbody>
-      ${rows.map(r => `<tr><td>${esc(r.label)}${r.sub ? `<div class="small muted">${esc(r.sub)}</div>` : ''}</td><td class="hide-sm"><span class="chip">${r.group}</span></td><td class="r num muted hide-sm">${pct(amount ? r.amt/amount : 0, 1)}</td><td class="r">${r.rest ? `<b class="num ${r.amt<0?'down':''}">${fmt2(r.amt)}</b>` : `<input class="inp inline num" style="width:110px;text-align:right" inputmode="decimal" data-act="splitRow" data-key="${r.key}" value="${r.amt.toFixed(2)}">`}</td></tr>`).join('')}
-      </tbody></table></div>
-      ${rows.at(-1).amt < -0.005 ? `<p class="small"><span class="chip crit">${ic('alert')}Over by ${fmt2(-rows.at(-1).amt)}</span></p>` : ''}
+    <div class="card"><div class="card-head"><div><h2>2. ${one ? 'Choose the split' : 'Review the split'}</h2><p class="hint">${one ? 'Type a percentage for each place this money should go. The rest stays as disposable income.' : 'Amounts follow your plan. Tap an amount to change it for this deposit only.'}</p></div>${one ? '' : '<button class="btn sm" data-act="splitReset">Reset</button>'}</div>
+      ${table}
+      ${rest.amt < -0.005 ? `<p class="small"><span class="chip crit">${ic('alert')}Over by ${fmt2(-rest.amt)}</span></p>` : ''}
       <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn primary" data-act="splitLog">${ic('check')}Log this split</button></div>
       <p class="small muted">Logging records the income, moves money to each account, and adds goal amounts to each goal's saved total.</p>
     </div>
@@ -896,7 +952,7 @@ function viewActivity() {
 }
 
 function viewProject() {
-  const savAccts = S.accounts.filter(a => ['savings','checking','cash'].includes(a.type));
+  const savAccts = S.accounts.filter(a => ['savings','bond','checking','cash'].includes(a.type));
   const retAccts = S.accounts.filter(a => ['retirement','investment'].includes(a.type));
   const pa = acct(UI.projAcct) || savAccts.find(a => a.type === 'savings') || savAccts[0];
   const ra = acct(UI.retAcct) || retAccts.find(a => /roth/i.test(a.name)) || retAccts[0];
@@ -997,6 +1053,8 @@ document.addEventListener('click', async e => {
     case 'more': openForm({ title:'More', fields:[{type:'html', html:`<div class="list">${VIEWS.filter(v => !MOBILE_NAV.includes(v.k)).map(v => `<button type="button" class="nav-btn" data-act="nav" data-v="${v.k}" style="padding:14px 6px">${ic(v.i)}${v.l}</button>`).join('')}${cryptoKey ? `<button type="button" class="nav-btn" data-act="lock" style="padding:14px 6px">${ic('lock')}Lock now</button>` : ''}</div>`}], onSave:()=>{}, saveLabel:'Close' }); break;
     case 'quickadd': closeModal(); editTxn(); break;
     case 'quickexp': editTxn(null, {category:EVERYDAY}); break;
+    case 'move': editTxn(null, {type:'Transfer', category:''}); break;
+    case 'splitthis': UI.splitIncome = id; UI.splitAmt = null; UI.splitOverrides = {}; VIEW = 'split'; renderApp(); scrollTo(0,0); break;
     case 'addrecur': editRecurring(); break;
     case 'editrecur': editRecurring(S.recurring.find(x => x.id === id)); break;
     case 'newgoal': editGoal(); break;
@@ -1048,6 +1106,7 @@ document.addEventListener('change', e => {
   if (a === 'splitInc') { UI.splitIncome = el.value; UI.splitAmt = null; UI.splitOverrides = {}; refresh(); }
   if (a === 'splitAmt') { UI.splitAmt = num(el.value); refresh(); }
   if (a === 'splitRow') { UI.splitOverrides[el.dataset.key] = num(el.value); refresh(); }
+  if (a === 'splitPct') { const inc = S.incomes.find(i => i.id === UI.splitIncome); if (inc) { inc.alloc = inc.alloc || {}; const v = num(el.value); if (v > 0) inc.alloc[el.dataset.key] = v; else delete inc.alloc[el.dataset.key]; save(); refresh(); } }
   if (el.dataset.set) { const k = el.dataset.set; S.settings[k] = el.dataset.pct ? num(el.value)/100 : el.dataset.num ? num(el.value) : el.value; save(); if (k === 'theme') applyTheme(); refresh(); }
 });
 document.addEventListener('toggle', e => { if (e.target.dataset?.act === 'schedToggle') UI.showSched = e.target.open; }, true);
