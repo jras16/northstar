@@ -155,6 +155,7 @@ main{flex:1;min-width:0;padding:28px 32px 120px;max-width:1240px;margin:0 auto;w
 .inp:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .inp.inline{width:auto;min-height:34px;padding:6px 10px}
 .check{display:flex;align-items:center;gap:8px;font-size:14px}
+.field.check{display:flex;flex-direction:row;align-items:flex-start;text-align:left} .check input[type=checkbox]{width:18px;height:18px;flex:none;margin:1px 0 0}
 input[type=range]{width:100%;accent-color:var(--accent)}
 /* modal */
 .scrim{position:fixed;inset:0;background:rgba(10,12,16,.48);z-index:50;display:flex;align-items:center;justify-content:center;padding:16px;animation:fade .15s}
@@ -291,7 +292,7 @@ const SERIES = ['var(--s1)','var(--s2)','var(--s3)','var(--s4)','var(--s5)','var
 function blankState() {
   return {
     app:'northstar', version:APPVER, created:todayISO(),
-    settings:{ name:'', age:25, retireAge:59.5, rothLimit:7500, retReturn:0.07, theme:'system', autoLockMin:5, projMonths:60, realEstate:false },
+    settings:{ name:'', age:25, retireAge:59.5, rothLimit:7500, retReturn:0.07, theme:'system', autoLockMin:5, projMonths:60, realEstate:false, salary:0 },
     accounts:[
       {id:'chk', name:'Checking', type:'checking', start:0, apy:0, color:0},
       {id:'sav', name:'Savings', type:'savings', start:0, apy:0.035, color:1},
@@ -426,6 +427,13 @@ function calcProp(p, atYears = 0) {
   const cf = noiMo - debt; const cash = down + closing + repairs;
   return { price, down, closing, repairs, loan, pi, debt, bal, value, equity:value - bal, rent, vac, mgmt, maint, fixed, opex, noiMo, cf, cash, coc: cash ? cf * 12 / cash : 0, cap: value ? noiMo * 12 / value : 0, n, k };
 }
+function matchMo(x, m) {
+  const sal = num(S.settings.salary) / 12; if (!sal || !(num(x.matchRate) || num(x.matchFlat))) return 0;
+  const mine = m ?? num(x.amount); const cap = num(x.matchUpTo) ? Math.min(mine, sal * num(x.matchUpTo) / 100) : mine;
+  return num(x.matchRate) / 100 * cap + num(x.matchFlat) / 100 * sal;
+}
+function matchFullAt(x) { const sal = num(S.settings.salary) / 12; return num(x.matchUpTo) && sal ? sal * num(x.matchUpTo) / 100 : 0; }
+function matchForAcct(id, m) { const xs = S.investing.filter(x => x.accountId === id); if (!xs.length) return 0; if (m == null) return xs.reduce((s,x) => s + matchMo(x), 0); const own = xs.reduce((s,x) => s + num(x.amount), 0); return xs.reduce((s,x) => s + matchMo(x, m * (own ? num(x.amount) / own : 1 / xs.length)), 0); }
 function totals() {
   const income = S.incomes.reduce((s,i) => s + incomeMonthly(i), 0);
   const investing = S.investing.reduce((s,x) => s + num(x.amount), 0);
@@ -437,7 +445,8 @@ function totals() {
   const reCF = owned.reduce((s,p) => s + calcProp(p).cf, 0);
   const discretionary = income + reCF - recurring - investing - goals;
   const saveRate = (income + Math.max(0, reCF)) ? (investing + goals) / (income + Math.max(0, reCF)) : 0;
-  return { income, recurring, recurNeed, investing, goals, reCF, replaced, discretionary, disposable:discretionary, unassigned:discretionary, saveRate };
+  const match = S.investing.reduce((s,x) => s + matchMo(x), 0);
+  return { income, recurring, recurNeed, investing, match, goals, reCF, replaced, discretionary, disposable:discretionary, unassigned:discretionary, saveRate };
 }
 const inMonth = t => t.date.slice(0,7) === monthKey(new Date()) && t.amount < 0 && t.type !== 'Transfer';
 const spentRecurItem = r => -S.transactions.filter(t => inMonth(t) && ((t.category||'').toLowerCase() === r.name.toLowerCase() || (t.category === RECUR && (t.note||'').toLowerCase().startsWith(r.name.toLowerCase())))).reduce((s,t) => s + t.amount, 0);
@@ -599,9 +608,17 @@ function editLine(kind, line) {
     {k:'amount', label:'Monthly amount', type:'money', value:line.amount || ''},
   ];
   if (kind !== 'wants') fields.push({k:'accountId', label: kind === 'investing' ? 'Goes into account' : 'Paid from', type:'select', value:line.accountId, options:[{v:'', l:'— none —'}, ...acctOptions()]});
-  if (kind === 'investing') fields.push({k:'external', label:'Taken out before my paycheck (e.g. 401k payroll deduction)', type:'check', value:line.external});
+  if (kind === 'investing') {
+    fields.push({k:'external', label:'Taken out before my paycheck (e.g. 401k payroll deduction)', type:'check', value:line.external});
+    const sal = num(S.settings.salary);
+    fields.push({type:'html', html:`<h3 style="margin:14px 0 4px;font-size:15px">Employer match <span class="muted small" style="font-weight:400">(optional)</span></h3><p class="small muted" style="margin:0 0 8px">${sal ? `Based on your ${fmt(sal)} salary.` : 'Add your salary in the field below or in Settings.'} Free money from your employer that doesn't come out of your pay.</p>`});
+    fields.push({k:'salary', label:'Your annual salary (before tax)', type:'money', value:sal || '', hint:'Shared with Settings, used for every match.'});
+    fields.push({k:'matchRate', label:'Employer matches this % of what you put in', type:'number', value:line.matchRate || '', ph:'e.g. 100 or 50'});
+    fields.push({k:'matchUpTo', label:'…on up to this % of your salary', type:'number', value:line.matchUpTo || '', ph:'e.g. 4 or 6'});
+    fields.push({k:'matchFlat', label:'Plus a flat employer contribution, % of salary', type:'number', value:line.matchFlat || '', ph:'usually 0'});
+  }
   openForm({ title: (isNew ? 'Add ' : 'Edit ') + titles[kind], fields,
-    onSave: v => { Object.assign(line, v); if (isNew) S[kind].push(line); save(); },
+    onSave: v => { if ('salary' in v) { S.settings.salary = v.salary; delete v.salary; } Object.assign(line, v); if (isNew) S[kind].push(line); save(); },
     onDelete: isNew ? null : () => { S[kind] = S[kind].filter(x => x !== line); save(); } });
 }
 function editRecurring(r) {
@@ -829,6 +846,7 @@ function insights() {
   else { const ev = spentThisMonth(EVERYDAY); if (ev > T.discretionary) out.push({k:'crit', i:'alert', t:`Disposable spending is ${fmt(ev - T.discretionary)} over`, d:`${fmt(ev)} spent of ${fmt(T.discretionary)} this month.`}); }
   const behind = S.goals.filter(g => g.status === 'active' && ['warn','crit'].includes(goalStatus(g).k));
   behind.forEach(g => out.push({k:goalStatus(g).k, i:'alert', t:`${esc(g.name)} needs ${fmt(goalRequired(g))}/mo`, d:`You're planning ${fmt(g.monthly)}/mo. At that pace you'd finish ${goalFinish(g) != null ? fmtMonth(addMonths(new Date(), goalFinish(g))) : 'never'} instead of ${fmtDate(g.date)}.`}));
+  S.investing.forEach(x => { const full = matchFullAt(x); if (num(x.matchRate) && full && num(x.amount) < full - 0.5) { const miss = (matchMo(x, full) - matchMo(x)) * 12; out.push({k:'warn', i:'alert', t:`You're missing ${fmt(miss)}/yr of employer match`, d:`Raise ${esc(x.name)} from ${fmt(num(x.amount))} to ${fmt(full)}/mo to get the full match.`}); } else if (matchMo(x)) out.push({k:'good', i:'check', t:`Getting the full ${esc(x.name)} match`, d:`Your employer adds ${fmt(matchMo(x) * 12)}/yr.`}); });
   const roth = S.investing.filter(x => /roth/i.test(x.name)).reduce((s,x) => s + num(x.amount), 0);
   if (roth > 0) { const yr = roth * 12, lim = S.settings.rothLimit; if (yr < lim - 1) out.push({k:'info', i:'trend', t:`${fmt(lim - yr)} of Roth IRA room left per year`, d:`You're contributing ${fmt(yr)}/yr of the ${fmt(lim)} limit. Adding ${fmt((lim - yr)/12)}/mo would max it out.`}); else out.push({k:'good', i:'check', t:'Roth IRA is maxed', d:`${fmt(yr)}/yr meets the ${fmt(lim)} limit.`}); }
   S.accounts.filter(a => ['savings','bond'].includes(a.type)).forEach(a => { const u = unassignedIn(a); if (u > 50 && S.goals.some(g => g.accountId === a.id)) out.push({k:'info', i:'spark', t:`${fmt(u)} in ${esc(a.name)} isn't earmarked`, d:'Assign it to a goal to get there faster.'}); if (u < -1) out.push({k:'crit', i:'alert', t:`Goals in ${esc(a.name)} exceed its balance`, d:`Goals claim ${fmt(-u)} more than the account holds. Update balances or goal amounts.`}); });
@@ -927,7 +945,7 @@ function viewPlan() {
       <div style="margin-top:8px"><div class="row between small muted" style="margin-bottom:4px"><span>Paid this month</span><span class="num">${fmt(spentRecurring())} of ${fmt(T.recurring)}</span></div>${progress(T.recurring ? spentRecurring() / T.recurring : 0, 'var(--s1)')}</div>
       ${total(T.recurring)}</div>
     <div class="card"><div class="card-head"><div><h2>Investing</h2><p class="hint">Retirement and brokerage contributions</p></div><button class="btn sm" data-act="addline" data-kind="investing">${ic('plus')}Add</button></div>
-      <div class="list">${S.investing.map(x => `<div class="li" style="cursor:pointer" data-act="editline" data-kind="investing" data-id="${x.id}"><div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${x.accountId ? '→ ' + esc(acctName(x.accountId)) : ''}${x.external ? ' · payroll deduction' : ''}</div></div><div class="amt num">${fmt2(x.amount)}</div></div>`).join('') || '<div class="empty small">Nothing here yet.</div>'}</div>${total(T.investing)}</div>
+      <div class="list">${S.investing.map(x => `<div class="li" style="cursor:pointer" data-act="editline" data-kind="investing" data-id="${x.id}"><div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${x.accountId ? '→ ' + esc(acctName(x.accountId)) : ''}${x.external ? ' · payroll deduction' : ''}</div>${matchMo(x) ? `<div class="s up">+ ${fmt2(matchMo(x))}/mo employer match${matchFullAt(x) && num(x.amount) < matchFullAt(x) - 0.5 ? ` · put in ${fmt(matchFullAt(x))}/mo to get the full match` : ''}</div>` : ''}</div><div class="amt num">${fmt2(x.amount)}</div></div>`).join('') || '<div class="empty small">Nothing here yet.</div>'}</div>${total(T.investing)}</div>
     <div class="card"><div class="card-head"><div><h2>Goal savings</h2><p class="hint">Set on each goal</p></div><button class="btn sm" data-act="nav" data-v="goals">Goals</button></div>
       <div class="list">${S.goals.filter(g=>g.status==='active').map(g => `<div class="li"><div class="grow"><div class="t">${esc(g.name)}</div><div class="s">→ ${esc(acctName(g.accountId))}</div></div><div class="amt num">${fmt2(g.monthly)}</div></div>`).join('') || '<div class="empty small">No active goals.</div>'}</div>${total(T.goals)}</div>
   </div>`;
@@ -987,6 +1005,7 @@ function viewSplit() {
       <p class="small muted">${one ? 'One-time income uses its own percentages. Set them on the right.' : 'Regular income follows your monthly plan.'} <a href="#" data-act="addincome">Add a one-time income</a></p>
       ${ext.length && !one ? `<p class="small muted">Not included (taken out before pay): ${ext.map(x => esc(x.name)).join(', ')}.</p>` : ''}
       <h2 style="margin-top:14px">Where it lands</h2><p class="hint">Deposits per account when you log this split</p>
+      ${!one && totals().match ? `<p class="small up">+ ${fmt2(totals().match * amount / (totals().income || 1))} employer match is also added to ${esc([...new Set(S.investing.filter(x => matchMo(x)).map(x => acctName(x.accountId)))].join(', '))}. It isn't taken from this paycheck.</p>` : ''}
       <div class="list">${Object.entries(byAcct).map(([id,v]) => `<div class="li"><span class="dot" style="background:${SERIES[(acct(id)?.color||0)%8]}"></span><div class="grow t">${esc(acctName(id))}</div><div class="amt num">${fmt2(v)}</div></div>`).join('')}</div>
     </div>
     <div class="card"><div class="card-head"><div><h2>2. ${one ? 'Choose the split' : 'Review the split'}</h2><p class="hint">${one ? 'Type a percentage for each place this money should go. The rest stays as disposable income.' : 'Amounts follow your plan. Tap an amount to change it for this deposit only.'}</p></div>${one ? '' : '<button class="btn sm" data-act="splitReset">Reset</button>'}</div>
@@ -1009,6 +1028,7 @@ function logSplit() {
     S.transactions.push({id:uid(), date, accountId:inc.accountId, type:'Transfer', category:'', note:`${tag} → ${acctName(id)}`, amount:-round2(v), link});
     S.transactions.push({id:uid(), date, accountId:id, type:'Transfer', category:'', note:`${tag} ← ${acctName(inc.accountId)}`, amount:round2(v), link});
   });
+  if (inc.freq !== 'oneoff') { const share = amount / (totals().income || 1); S.investing.forEach(x => { const em = round2(matchMo(x) * share); if (em > 0 && x.accountId) S.transactions.push({id:uid(), date, accountId:x.accountId, type:'Income', category:'Employer match', note:`Employer match (${x.name})`, amount:em, link}); }); }
   UI.splitOverrides = {}; UI.splitAmt = null; save(); toast('Split logged ✓'); VIEW = 'activity'; refresh();
 }
 
@@ -1075,7 +1095,7 @@ function viewProject() {
   if (retAccts.length || rePs.length) {
     const st = S.settings; const age = num(st.age); const years = Math.max(0, num(st.retireAge) - age); const n = Math.round(years * 12);
     UI.retAcctM = UI.retAcctM || {};
-    const rows = retAccts.map(a => { const rate = a.apy || st.retReturn; const planM = S.investing.filter(x => x.accountId === a.id).reduce((s,x)=>s+num(x.amount),0); const m = UI.retAcctM[a.id] ?? planM; const r = rate/12; const f = Math.pow(1+r, n); return {a, rate, m, bal:balance(a), fv: balance(a)*f + (r ? m*(f-1)/r : m*n)}; });
+    const rows = retAccts.map(a => { const rate = a.apy || st.retReturn; const planM = S.investing.filter(x => x.accountId === a.id).reduce((s,x)=>s+num(x.amount),0); const own = UI.retAcctM[a.id] ?? planM; const em = matchForAcct(a.id, own); const m = own + em; const r = rate/12; const f = Math.pow(1+r, n); return {a, rate, own, em, m, bal:balance(a), fv: balance(a)*f + (r ? m*(f-1)/r : m*n)}; });
     const reRows = rePs.map(p => ({p, now:calcProp(p).equity, fv:calcProp(p, years).equity}));
     const total = rows.reduce((s,x) => s + x.fv, 0) + reRows.reduce((s,x) => s + x.fv, 0), now = rows.reduce((s,x) => s + x.bal, 0) + reRows.reduce((s,x) => s + x.now, 0), mTot = rows.reduce((s,x) => s + x.m, 0);
     const pts = []; const bals = rows.map(x => x.bal);
@@ -1084,12 +1104,12 @@ function viewProject() {
     out += `<div class="card" style="margin-top:16px"><div class="card-head"><div><h2>All long-term accounts</h2><p class="hint">Every retirement and investment account${rePs.length ? ' plus real estate equity' : ''} together, from age ${age} to ${st.retireAge}. Change a monthly amount to try a what-if (your budget isn't changed). Tap an account name to edit its return.</p></div></div>
       <div class="grid g4" style="margin-bottom:12px">
         <div class="kpi"><div class="label">Today</div><div class="value num" style="font-size:20px">${fmt(now)}</div></div>
-        <div class="kpi"><div class="label">Contributing</div><div class="value num" style="font-size:20px">${fmt(mTot)}/mo</div></div>
+        <div class="kpi"><div class="label">Contributing</div><div class="value num" style="font-size:20px">${fmt(mTot)}/mo</div>${rows.some(x => x.em) ? `<div class="foot">incl. ${fmt(rows.reduce((s,x)=>s+x.em,0))} employer match</div>` : ''}</div>
         <div class="kpi"><div class="label">At age ${st.retireAge}</div><div class="value num up" style="font-size:20px">${fmtK(total)}</div></div>
         <div class="kpi"><div class="label">5% yearly draw</div><div class="value num" style="font-size:20px">${fmtK(total*.05)}</div><div class="foot">${fmt(total*.05/12)}/mo</div></div>
       </div>
       <div class="grid g2"><div class="scroll-x"><table class="tbl"><thead><tr><th>Account</th><th class="r">Now</th><th class="r">Return</th><th class="r">Monthly</th><th class="r">At ${st.retireAge}</th></tr></thead><tbody>
-        ${rows.map(x => `<tr><td><a href="#" data-act="editacct" data-id="${x.a.id}">${esc(x.a.name)}</a></td><td class="r num">${fmtK(x.bal)}</td><td class="r num"><a href="#" data-act="editacct" data-id="${x.a.id}">${(x.rate*100).toFixed(1)}%</a></td><td class="r"><input class="inp inline num" style="width:84px;text-align:right" inputmode="decimal" data-act="retAcctM" data-id="${x.a.id}" value="${round2(x.m)}"></td><td class="r num"><b>${fmtK(x.fv)}</b></td></tr>`).join('')}
+        ${rows.map(x => `<tr><td><a href="#" data-act="editacct" data-id="${x.a.id}">${esc(x.a.name)}</a></td><td class="r num">${fmtK(x.bal)}</td><td class="r num"><a href="#" data-act="editacct" data-id="${x.a.id}">${(x.rate*100).toFixed(1)}%</a></td><td class="r"><input class="inp inline num" style="width:84px;text-align:right" inputmode="decimal" data-act="retAcctM" data-id="${x.a.id}" value="${round2(x.own)}">${x.em ? `<div class="small up num">+${fmt(x.em)} match</div>` : ''}</td><td class="r num"><b>${fmtK(x.fv)}</b></td></tr>`).join('')}
         ${reRows.map(x => `<tr><td><a href="#" data-act="nav" data-v="re">🏠 ${esc(x.p.name)}</a>${x.p.status === 'owned' ? '' : ' <span class="chip info">what-if</span>'}</td><td class="r num">${fmtK(x.now)}</td><td class="r num">${num(x.p.appreciation)}%</td><td class="r num muted">equity</td><td class="r num"><b>${fmtK(x.fv)}</b></td></tr>`).join('')}
         <tr style="font-weight:650"><td>Total</td><td class="r num">${fmtK(now)}</td><td></td><td class="r num">${fmt(mTot)}</td><td class="r num">${fmtK(total)}</td></tr>
       </tbody></table>${Object.keys(UI.retAcctM).length ? '<p class="small"><a href="#" data-act="retReset">Reset to my plan</a></p>' : ''}</div>
@@ -1100,12 +1120,12 @@ function viewProject() {
     const rr = (ra.apy || st.retReturn) ; const r = rr / 12; const n = Math.round(years * 12); const bal = balance(ra);
     const planM = S.investing.filter(x => x.accountId === ra.id).reduce((s,x)=>s+num(x.amount),0);
     const monthly = UI.retMonthly ?? planM;
-    const fv = m => { const f = Math.pow(1 + r, n); return bal * f + (r ? m * (f - 1) / r : m * n); };
+    const fv = m0 => { const m = m0 + matchForAcct(ra.id, m0); const f = Math.pow(1 + r, n); return bal * f + (r ? m * (f - 1) / r : m * n); };
     const isRoth = /roth/i.test(ra.name);
     const scen = [{l:'No more contributions', m:0}, {l:'$250/mo', m:250}, {l:'$500/mo', m:500}, ...(isRoth ? [{l:'Max out yearly limit', m:st.rothLimit/12}] : []), {l:'Your current plan', m:planM, you:1}];
     const pts = []; let b = bal; pts.push({x:String(Math.floor(age)), y:b, label:'Age ' + age});
-    for (let y = 1; y <= Math.ceil(years); y++) { for (let k = 0; k < 12; k++) b = b * (1 + r) + monthly; pts.push({x:String(Math.floor(age + y)), y:b, label:'Age ' + (age + y) + ' · ' + (new Date().getFullYear() + y)}); }
-    out += `<div class="card" style="margin-top:16px"><div class="card-head"><div><h2>Scenario comparison</h2><p class="hint">${esc(ra.name)} from age ${age} to ${st.retireAge} (${years.toFixed(1)} yrs) at ${(rr*100).toFixed(1)}%/yr, compounded monthly</p></div>
+    for (let y = 1; y <= Math.ceil(years); y++) { for (let k = 0; k < 12; k++) b = b * (1 + r) + monthly + matchForAcct(ra.id, monthly); pts.push({x:String(Math.floor(age + y)), y:b, label:'Age ' + (age + y) + ' · ' + (new Date().getFullYear() + y)}); }
+    out += `<div class="card" style="margin-top:16px"><div class="card-head"><div><h2>Scenario comparison</h2><p class="hint">${esc(ra.name)} from age ${age} to ${st.retireAge} (${years.toFixed(1)} yrs) at ${(rr*100).toFixed(1)}%/yr, compounded monthly${matchForAcct(ra.id) ? ', including your employer match' : ''}</p></div>
       <select class="inp inline" data-act="retAcct">${retAccts.map(a => `<option value="${a.id}" ${a===ra?'selected':''}>${esc(a.name)}</option>`).join('')}</select></div>
       <div class="grid g2"><div>
         <div class="field"><label>Monthly contribution: <b class="num">${fmt(monthly)}</b></label><input type="range" min="0" max="${Math.max(1000, Math.ceil(monthly/100)*100)}" step="5" value="${monthly}" data-act="retM"></div>
@@ -1172,6 +1192,7 @@ function viewSettings() {
         <div class="field"><label>Name</label><input class="inp" data-set="name" value="${esc(st.name)}"></div>
         <div class="field"><label>Current age</label><input class="inp num" inputmode="decimal" data-set="age" data-num="1" value="${st.age}"></div>
         <div class="field"><label>Retirement age</label><input class="inp num" inputmode="decimal" data-set="retireAge" data-num="1" value="${st.retireAge}"></div>
+        <div class="field"><label>Annual salary (before tax)</label><input class="inp num" inputmode="decimal" data-set="salary" data-num="1" value="${st.salary || ''}" placeholder="for employer match"></div>
         <div class="field"><label>Roth IRA yearly limit</label><input class="inp num" inputmode="decimal" data-set="rothLimit" data-num="1" value="${st.rothLimit}"></div>
         <div class="field"><label>Default investment return %</label><input class="inp num" inputmode="decimal" data-set="retReturn" data-pct="1" value="${round2(st.retReturn*100)}"></div>
         <div class="field"><label>Theme</label><select class="inp" data-set="theme">${['system','light','dark'].map(t => `<option ${st.theme===t?'selected':''}>${t}</option>`).join('')}</select></div>
