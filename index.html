@@ -196,6 +196,12 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 .seg-ctl{display:inline-flex;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:3px}
 .seg-ctl button{border:0;background:none;padding:6px 12px;border-radius:8px;cursor:pointer;font-weight:550;font-size:13px;color:var(--text-2)}
 .seg-ctl button.on{background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+.switch{position:relative;width:46px;height:26px;border-radius:999px;border:0;background:var(--border);cursor:pointer;flex:none;transition:background .15s}
+.switch::after{content:'';position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:left .15s}
+.switch.on{background:var(--good)}.switch.on::after{left:23px}
+.prop-metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;font-size:12.5px;color:var(--text-2)}
+.prop-metrics b{display:block;color:var(--text);font-size:15px;font-weight:650;white-space:nowrap}
+@media (max-width:700px){.prop-metrics{grid-template-columns:repeat(2,1fr)}}
 .fab{display:none}
 @media (max-width:860px){.fab{display:flex;position:fixed;right:16px;bottom:calc(78px + env(safe-area-inset-bottom));z-index:31;width:54px;height:54px;border-radius:18px;border:0;background:var(--accent);color:#fff;align-items:center;justify-content:center;box-shadow:0 8px 24px rgba(37,125,224,.4);cursor:pointer}.fab svg{width:24px;height:24px}}
 /* lock / welcome */
@@ -244,6 +250,7 @@ const I = {
   check:'<path d="M20 6 9 17l-5-5"/>',
   alert:'<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
   info:'<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>',
+  house:'<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
   spark:'<path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8"/>',
   down:'<path d="M12 5v14M5 12l7 7 7-7"/>',
   pause:'<path d="M9 5v14M15 5v14"/>',
@@ -284,19 +291,19 @@ const SERIES = ['var(--s1)','var(--s2)','var(--s3)','var(--s4)','var(--s5)','var
 function blankState() {
   return {
     app:'northstar', version:APPVER, created:todayISO(),
-    settings:{ name:'', age:25, retireAge:59.5, rothLimit:7500, retReturn:0.07, theme:'system', autoLockMin:5, projMonths:60 },
+    settings:{ name:'', age:25, retireAge:59.5, rothLimit:7500, retReturn:0.07, theme:'system', autoLockMin:5, projMonths:60, realEstate:false },
     accounts:[
       {id:'chk', name:'Checking', type:'checking', start:0, apy:0, color:0},
       {id:'sav', name:'Savings', type:'savings', start:0, apy:0.035, color:1},
     ],
-    transactions:[], incomes:[], needs:[], recurring:[], investing:[], wants:[], goals:[],
+    transactions:[], incomes:[], needs:[], recurring:[], investing:[], wants:[], goals:[], properties:[],
   };
 }
 function normalize(st) {
   const b = blankState();
   st = Object.assign(b, st || {});
   st.settings = Object.assign(blankState().settings, st.settings || {});
-  ['accounts','transactions','incomes','needs','recurring','investing','wants','goals'].forEach(k => { if (!Array.isArray(st[k])) st[k] = []; });
+  ['accounts','transactions','incomes','needs','recurring','investing','wants','goals','properties'].forEach(k => { if (!Array.isArray(st[k])) st[k] = []; });
   // Bills & needs and planned wants are now all "Recurring monthly expenses"; disposable income is calculated
   st.needs.forEach(x => st.recurring.push({id:x.id, name:x.name, amount:num(x.amount), freq:'monthly', next:'', accountId:x.accountId || '', kind:'need', auto:false}));
   st.wants.filter(w => w.name.trim().toLowerCase() !== EVERYDAY.toLowerCase()).forEach(x => st.recurring.push({id:x.id, name:x.name, amount:num(x.amount), freq:'monthly', next:'', accountId:'', kind:'want', auto:false}));
@@ -352,7 +359,7 @@ const acct = id => S.accounts.find(a => a.id === id);
 const acctName = id => acct(id)?.name || '—';
 const balance = a => a.start + S.transactions.filter(t => t.accountId === a.id).reduce((s,t) => s + t.amount, 0);
 const isDebt = a => a.type === 'debt';
-function netWorth() { return S.accounts.reduce((s,a) => s + (isDebt(a) ? -Math.abs(balance(a)) : balance(a)), 0); }
+function netWorth() { return S.accounts.reduce((s,a) => s + (isDebt(a) ? -Math.abs(balance(a)) : balance(a)), 0) + ownedProps().reduce((s,p) => s + calcProp(p).equity, 0); }
 function change30(a) { const cut = isoDate(new Date(Date.now() - 30*864e5)); return S.transactions.filter(t => t.accountId === a.id && t.date >= cut).reduce((s,t)=>s+t.amount,0); }
 const recurMonthly = r => num(r.amount) * (FREQ[r.freq]?.pm ?? 1);
 function advanceDue(d, freq) { const x = parseD(d); if (freq === 'weekly') x.setDate(x.getDate() + 7); else if (freq === 'biweekly') x.setDate(x.getDate() + 14); else if (freq === 'semimonthly') x.setDate(x.getDate() + 15); else return isoDate(addMonths(x, freq === 'quarterly' ? 3 : freq === 'annual' ? 12 : 1)); return isoDate(x); }
@@ -395,15 +402,42 @@ function runAutomations() {
 }
 function upcomingRecurring(days = 30) { const end = isoDate(new Date(Date.now() + days*864e5)); return S.recurring.filter(r => r.next && r.next <= end).sort((a,b) => a.next.localeCompare(b.next)); }
 const incomeMonthly = inc => inc.active === false || inc.freq === 'oneoff' ? 0 : num(inc.amount) * (FREQ[inc.freq]?.pm ?? 1);
+/* ---------- real estate ---------- */
+const PROP_TYPES = { rental:'Long-term rental', primary:'My home', househack:'House hack', str:'Short-term rental', multifamily:'Multifamily', commercial:'Commercial', flip:'Flip', land:'Land', other:'Other' };
+const reOn = () => !!S.settings.realEstate;
+const ownedProps = () => reOn() ? S.properties.filter(p => p.status === 'owned') : [];
+const reProps = () => reOn() ? S.properties.filter(p => p.status === 'owned' || UI.reWhatIf !== false) : [];
+function monthsBetween(a, b) { const x = parseD(a), y = parseD(b); if (!x || !y) return 0; return Math.max(0, (y.getFullYear()-x.getFullYear())*12 + y.getMonth()-x.getMonth() - (y.getDate() < x.getDate() ? 1 : 0)); }
+function calcProp(p, atYears = 0) {
+  const price = num(p.price), app = num(p.appreciation) / 100;
+  const down = p.down !== '' && p.down != null && num(p.down) > 0 ? num(p.down) : price * 0.2;
+  const closing = num(p.closing), repairs = num(p.repairs);
+  const loan = num(p.loan) > 0 ? num(p.loan) : Math.max(0, price - down);
+  const r = num(p.rate) / 1200, n = Math.round((num(p.term) || 30) * 12);
+  const pi = loan <= 0 ? 0 : r ? loan * r / (1 - Math.pow(1 + r, -n)) : loan / n;
+  const start = p.status === 'owned' && p.purchaseDate ? p.purchaseDate : todayISO();
+  const elapsed = monthsBetween(start, todayISO()); const k = Math.min(n, elapsed + Math.round(atYears * 12));
+  const bal = loan <= 0 ? 0 : Math.max(0, r ? loan * Math.pow(1 + r, k) - pi * (Math.pow(1 + r, k) - 1) / r : loan - pi * k);
+  const vDate = p.valueDate || start; const base = num(p.value) > 0 ? num(p.value) * Math.pow(1 + app, monthsBetween(vDate, todayISO()) / 12) : price * Math.pow(1 + app, elapsed / 12);
+  const value = base * Math.pow(1 + app, atYears);
+  const rent = num(p.rent), vac = rent * num(p.vacancy) / 100, mgmt = rent * num(p.mgmt) / 100, maint = rent * num(p.maint) / 100;
+  const fixed = num(p.taxes) / 12 + num(p.insurance) / 12 + num(p.hoa) + num(p.utilities);
+  const opex = fixed + mgmt + maint; const noiMo = rent - vac - opex; const debt = k >= n ? 0 : pi;
+  const cf = noiMo - debt; const cash = down + closing + repairs;
+  return { price, down, closing, repairs, loan, pi, debt, bal, value, equity:value - bal, rent, vac, mgmt, maint, fixed, opex, noiMo, cf, cash, coc: cash ? cf * 12 / cash : 0, cap: value ? noiMo * 12 / value : 0, n, k };
+}
 function totals() {
   const income = S.incomes.reduce((s,i) => s + incomeMonthly(i), 0);
   const investing = S.investing.reduce((s,x) => s + num(x.amount), 0);
   const goals = S.goals.filter(g => g.status === 'active').reduce((s,g) => s + num(g.monthly), 0);
-  const recurring = S.recurring.reduce((s,r) => s + recurMonthly(r), 0);
-  const recurNeed = S.recurring.filter(r => r.kind !== 'want').reduce((s,r) => s + recurMonthly(r), 0);
-  const discretionary = income - recurring - investing - goals;
-  const saveRate = income ? (investing + goals) / income : 0;
-  return { income, recurring, recurNeed, investing, goals, discretionary, disposable:discretionary, unassigned:discretionary, saveRate };
+  const owned = ownedProps(); const replaced = new Set(owned.map(p => p.replacesId).filter(Boolean));
+  const recurs = S.recurring.filter(r => !replaced.has(r.id));
+  const recurring = recurs.reduce((s,r) => s + recurMonthly(r), 0);
+  const recurNeed = recurs.filter(r => r.kind !== 'want').reduce((s,r) => s + recurMonthly(r), 0);
+  const reCF = owned.reduce((s,p) => s + calcProp(p).cf, 0);
+  const discretionary = income + reCF - recurring - investing - goals;
+  const saveRate = (income + Math.max(0, reCF)) ? (investing + goals) / (income + Math.max(0, reCF)) : 0;
+  return { income, recurring, recurNeed, investing, goals, reCF, replaced, discretionary, disposable:discretionary, unassigned:discretionary, saveRate };
 }
 const inMonth = t => t.date.slice(0,7) === monthKey(new Date()) && t.amount < 0 && t.type !== 'Transfer';
 const spentRecurItem = r => -S.transactions.filter(t => inMonth(t) && ((t.category||'').toLowerCase() === r.name.toLowerCase() || (t.category === RECUR && (t.note||'').toLowerCase().startsWith(r.name.toLowerCase())))).reduce((s,t) => s + t.amount, 0);
@@ -443,7 +477,7 @@ function netWorthHistory(months = 12) {
   for (let i = months - 1; i >= 0; i--) {
     const end = new Date(now.getFullYear(), now.getMonth() - i + 1, 0);
     const cut = i === 0 ? todayISO() : isoDate(end);
-    const v = S.accounts.reduce((s,a) => { const b = a.start + S.transactions.filter(t => t.accountId === a.id && t.date <= cut).reduce((x,t)=>x+t.amount,0); return s + (isDebt(a) ? -Math.abs(b) : b); }, 0);
+    const v = S.accounts.reduce((s,a) => { const b = a.start + S.transactions.filter(t => t.accountId === a.id && t.date <= cut).reduce((x,t)=>x+t.amount,0); return s + (isDebt(a) ? -Math.abs(b) : b); }, 0) + ownedProps().filter(p => !p.purchaseDate || p.purchaseDate <= cut).reduce((s,p) => s + calcProp(p).equity, 0);
     out.push({x: MON[end.getMonth()] + (end.getMonth()===0||i===months-1 ? ' ' + String(end.getFullYear()).slice(2) : ''), y: v, label: i === 0 ? 'Today' : fmtMonth(end)});
   }
   return out;
@@ -583,6 +617,46 @@ function editRecurring(r) {
   ], onSave: v => { Object.assign(r, v); if (isNew) S.recurring.push(r); save(); },
      onDelete: isNew ? null : () => { S.recurring = S.recurring.filter(x => x !== r); save(); } });
 }
+function applyRenovation(g) {
+  if (g.status !== 'done' || !g.propertyId || !num(g.valueAdd) || g.applied) return;
+  const p = S.properties.find(x => x.id === g.propertyId); if (!p) return;
+  p.value = round2(calcProp(p).value + num(g.valueAdd)); p.valueDate = todayISO(); g.applied = true;
+  setTimeout(() => toast(`${p.name} value raised by ${fmt(g.valueAdd)} 🏠`), 50);
+}
+function editProperty(p) {
+  const isNew = !p; p = p || {id:uid(), name:'', type:'rental', status:'whatif', purchaseDate:'', price:'', value:'', down:'', closing:'', repairs:'', loan:'', rate:7, term:30, rent:'', taxes:'', insurance:'', hoa:'', utilities:'', maint:8, vacancy:5, mgmt:0, appreciation:3, replacesId:''};
+  const sec = t => ({type:'html', html:`<h3 style="font-size:14px;margin:16px 0 8px;color:var(--text-2);text-transform:uppercase;letter-spacing:.04em">${t}</h3>`});
+  openForm({ title: isNew ? 'Add property' : 'Edit ' + p.name, note:'Leave anything blank that you don\'t know yet. Blank down payment = 20%. Blank current value = estimated from purchase price and appreciation.', fields:[
+    {k:'name', label:'Name', value:p.name, req:1, ph:'123 Main St, Duplex on Oak…'},
+    {k:'type', label:'Type', type:'select', value:p.type, options:Object.entries(PROP_TYPES).map(([v,l]) => ({v,l}))},
+    {k:'status', label:'Status', type:'select', value:p.status, options:[{v:'whatif', l:'What-if (just running numbers)'}, {v:'owned', l:'Owned (counts in net worth & budget)'}]},
+    sec('Purchase'),
+    {k:'price', label:'Purchase price', type:'money', value:p.price},
+    {k:'purchaseDate', label:'Purchase date (owned)', type:'date', value:p.purchaseDate},
+    {k:'value', label:'Current value (optional)', type:'money', value:p.value},
+    {k:'down', label:'Down payment', type:'money', value:p.down},
+    {k:'closing', label:'Closing costs', type:'money', value:p.closing},
+    {k:'repairs', label:'Upfront repairs / rehab', type:'money', value:p.repairs},
+    sec('Mortgage'),
+    {k:'rate', label:'Interest rate %', type:'number', value:p.rate},
+    {k:'term', label:'Term (years)', type:'number', value:p.term},
+    {k:'loan', label:'Loan amount (optional, defaults to price − down payment)', type:'money', value:p.loan},
+    sec('Monthly income & costs'),
+    {k:'rent', label:'Rent collected per month (all rented units)', type:'money', value:p.rent},
+    {k:'taxes', label:'Property taxes per year', type:'money', value:p.taxes},
+    {k:'insurance', label:'Insurance per year', type:'money', value:p.insurance},
+    {k:'hoa', label:'HOA per month', type:'money', value:p.hoa},
+    {k:'utilities', label:'Utilities you pay per month', type:'money', value:p.utilities},
+    {k:'maint', label:'Maintenance / capex (% of rent)', type:'number', value:p.maint},
+    {k:'vacancy', label:'Vacancy (% of rent)', type:'number', value:p.vacancy},
+    {k:'mgmt', label:'Property management (% of rent)', type:'number', value:p.mgmt},
+    {k:'appreciation', label:'Appreciation per year %', type:'number', value:p.appreciation},
+    sec('If you live here'),
+    {k:'replacesId', label:'Once owned, this replaces my recurring expense', type:'select', value:p.replacesId || '', options:[{v:'', l:'— nothing (I don\'t live here) —'}, ...S.recurring.map(r => ({v:r.id, l:`${r.name} (${fmt(recurMonthly(r))}/mo)`}))]},
+    {k:'notes', label:'Notes', type:'textarea', value:p.notes || ''},
+  ], onSave: v => { if (num(v.value) && num(v.value) !== num(p.value)) v.valueDate = todayISO(); Object.assign(p, v); if (isNew) S.properties.push(p); save(); },
+     onDelete: isNew ? null : () => { S.properties = S.properties.filter(x => x !== p); S.goals.forEach(g => { if (g.propertyId === p.id) g.propertyId = ''; }); save(); } });
+}
 function editGoal(g) {
   const isNew = !g; g = g || {id:uid(), name:'', target:0, saved:0, monthly:0, date:'', priority:2, status:'active', accountId:S.accounts.find(a=>a.type==='savings')?.id || S.accounts[0]?.id, spend:true};
   openForm({ title: isNew ? 'New goal' : 'Edit goal', fields:[
@@ -595,7 +669,11 @@ function editGoal(g) {
     {k:'priority', label:'Priority', type:'select', value:g.priority, options:[{v:1,l:'High'},{v:2,l:'Medium'},{v:3,l:'Low'}]},
     {k:'status', label:'Status', type:'select', value:g.status, options:[{v:'active',l:'Active'},{v:'paused',l:'Paused / someday'},{v:'done',l:'Done'}]},
     {k:'spend', label:'I will spend this money on the target date (shows as a withdrawal in projections)', type:'check', value:g.spend},
-  ], onSave: v => { v.priority = +v.priority; Object.assign(g, v); if (isNew) S.goals.push(g); save(); },
+    ...(reOn() && S.properties.length ? [
+      {k:'propertyId', label:'Linked property (down payment or renovation)', type:'select', value:g.propertyId || '', options:[{v:'', l:'— none —'}, ...S.properties.map(p => ({v:p.id, l:p.name + (p.status === 'owned' ? '' : ' (what-if)')}))]},
+      {k:'valueAdd', label:'Renovation only: raises the property value by', type:'money', value:g.valueAdd || '', hint:'Applied to the property once when you mark this goal Done.'},
+    ] : []),
+  ], onSave: v => { v.priority = +v.priority; Object.assign(g, v); if (isNew) S.goals.push(g); applyRenovation(g); save(); },
      onDelete: isNew ? null : () => { S.goals = S.goals.filter(x => x !== g); save(); } });
 }
 function contribute(g) {
@@ -661,16 +739,19 @@ const VIEWS = [
   {k:'plan', l:'Budget', i:'plan'},
   {k:'split', l:'Split income', i:'split'},
   {k:'activity', l:'Activity', i:'list'},
+  {k:'re', l:'Real estate', i:'house'},
   {k:'project', l:'Projections', i:'trend'},
   {k:'settings', l:'Settings', i:'gear'},
 ];
 const MOBILE_NAV = ['home','goals','plan','split','activity','more'];
 
 function renderApp() {
-  const v = VIEWS.find(x => x.k === VIEW) || VIEWS[0];
-  const side = VIEWS.map(x => `<button class="nav-btn ${x.k===VIEW?'on':''}" data-act="nav" data-v="${x.k}">${ic(x.i)}${x.l}</button>`).join('');
+  if (VIEW === 're' && !reOn()) VIEW = 'home';
+  const NAV = VIEWS.filter(x => x.k !== 're' || reOn());
+  const v = NAV.find(x => x.k === VIEW) || NAV[0];
+  const side = NAV.map(x => `<button class="nav-btn ${x.k===VIEW?'on':''}" data-act="nav" data-v="${x.k}">${ic(x.i)}${x.l}</button>`).join('');
   const mob = MOBILE_NAV.map(k => k === 'more'
-    ? `<button class="nav-btn ${['project','settings'].includes(VIEW)?'on':''}" data-act="more">${ic('more')}More</button>`
+    ? `<button class="nav-btn ${['project','settings','re'].includes(VIEW)?'on':''}" data-act="more">${ic('more')}More</button>`
     : (x => `<button class="nav-btn ${x.k===VIEW?'on':''}" data-act="nav" data-v="${x.k}">${ic(x.i)}${x.l.split(' ')[0]}</button>`)(VIEWS.find(y => y.k === k))).join('');
   document.getElementById('root').innerHTML = `<div class="app">
     <aside class="side"><div class="brand">${LOGO}Northstar</div>${side}<div class="spacer"></div>
@@ -692,7 +773,7 @@ function viewHome() {
   const hour = new Date().getHours(); const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const hist = netWorthHistory(12); const chg = hist.length > 1 ? nw - hist[hist.length - 2].y : 0;
   const accts = S.accounts.map(a => ({a, b:balance(a)}));
-  const pos = accts.filter(x => !isDebt(x.a) && x.b > 0);
+  const pos = accts.filter(x => !isDebt(x.a) && x.b > 0); const ownedRE = ownedProps().map(p => ({p, c:calcProp(p)}));
   const active = S.goals.filter(g => g.status === 'active').sort((a,b) => a.priority - b.priority || (a.date||'9').localeCompare(b.date||'9'));
   const recSpent = spentRecurring(); const evSpent = spentThisMonth(EVERYDAY);
   const now = new Date(); const daysLeft = new Date(now.getFullYear(), now.getMonth()+1, 0).getDate() - now.getDate() + 1;
@@ -708,16 +789,17 @@ function viewHome() {
   </div>
   <div class="grid g2" style="margin-top:16px">
     <div class="card"><div class="card-head"><div><h2>Where your net worth lives</h2><p class="hint">Tap an account to edit its interest rate or balance</p></div><div class="row"><button class="btn sm" data-act="move">Move money</button><button class="btn sm" data-act="nav" data-v="settings">Manage</button></div></div>
-      ${segBar(pos.map(x => ({label:x.a.name, value:x.b, color:SERIES[x.a.color % 8]})), null, {noLegend:true})}
-      <div class="list" style="margin-top:14px">${accts.map(x => { const c = change30(x.a); return `<div class="li" style="cursor:pointer" data-act="editacct" data-id="${x.a.id}"><span class="dot" style="background:${SERIES[x.a.color%8]}"></span><div class="grow"><div class="t">${esc(x.a.name)}</div><div class="s">${acctSub(x.a)}</div></div><div class="amt"><div class="num">${fmt2(x.b)}</div><div class="s num ${c>0?'up':c<0?'down':''}">${c? (c>0?'+':'') + fmt(c) + ' 30d' : '—'}</div></div><span class="muted" style="width:16px;flex:none" title="Edit">${ic('edit','width="15" height="15"')}</span></div>`; }).join('')}</div>
+      ${segBar([...pos.map(x => ({label:x.a.name, value:x.b, color:SERIES[x.a.color % 8]})), ...ownedRE.map(x => ({label:x.p.name + ' equity', value:Math.max(0, x.c.equity), color:'var(--s8)'}))], null, {noLegend:true})}
+      <div class="list" style="margin-top:14px">${accts.map(x => { const c = change30(x.a); return `<div class="li" style="cursor:pointer" data-act="editacct" data-id="${x.a.id}"><span class="dot" style="background:${SERIES[x.a.color%8]}"></span><div class="grow"><div class="t">${esc(x.a.name)}</div><div class="s">${acctSub(x.a)}</div></div><div class="amt"><div class="num">${fmt2(x.b)}</div><div class="s num ${c>0?'up':c<0?'down':''}">${c? (c>0?'+':'') + fmt(c) + ' 30d' : '—'}</div></div><span class="muted" style="width:16px;flex:none" title="Edit">${ic('edit','width="15" height="15"')}</span></div>`; }).join('')}${ownedRE.map(x => `<div class="li" style="cursor:pointer" data-act="nav" data-v="re"><span class="dot" style="background:var(--s8)"></span><div class="grow"><div class="t">${esc(x.p.name)}</div><div class="s">Equity · value ${fmt(x.c.value)} − loan ${fmt(x.c.bal)}</div></div><div class="amt"><div class="num">${fmt2(x.c.equity)}</div><div class="s num ${x.c.cf < 0 ? 'down' : 'up'}">${fmt(x.c.cf)}/mo</div></div><span class="muted" style="width:16px;flex:none">${ic('house','width="15" height="15"')}</span></div>`).join('')}</div>
     </div>
     <div class="card"><div class="card-head"><div><h2>Where each month's income goes</h2><p class="hint">Your plan for ${fmt(T.income)}/mo</p></div><button class="btn sm" data-act="nav" data-v="plan">Edit plan</button></div>
       ${segBar([
         {label:'Recurring expenses', value:T.recurring, color:'var(--s1)'},
+        ...(T.reCF < 0 ? [{label:'Property costs', value:-T.reCF, color:'var(--s8)'}] : []),
         {label:'Investing', value:T.investing, color:'var(--s7)'},
         {label:'Goals', value:T.goals, color:'var(--s3)'},
         {label:'Disposable income', value:Math.max(0,T.discretionary), color:'var(--s2)'},
-      ], Math.max(T.income, T.recurring+T.investing+T.goals))}
+      ], Math.max(T.income + Math.max(0,T.reCF), T.recurring+T.investing+T.goals+Math.max(0,-T.reCF)))}${T.reCF > 0 ? `<p class="small muted" style="margin:8px 0 0">Includes +${fmt(T.reCF)}/mo rental cash flow.</p>` : ''}
       ${T.discretionary < -0.5 ? `<p class="small" style="margin:12px 0 0"><span class="chip crit">${ic('alert')}Over-planned</span> You've planned ${fmt(-T.discretionary)} more than you earn each month.</p>` : ''}
       <div class="flow" style="margin-top:14px">
         <div class="fr"><span class="k">Recurring expenses paid this month</span><span class="num">${fmt(recSpent)} of ${fmt(T.recurring)}</span></div>
@@ -751,9 +833,10 @@ function insights() {
   if (roth > 0) { const yr = roth * 12, lim = S.settings.rothLimit; if (yr < lim - 1) out.push({k:'info', i:'trend', t:`${fmt(lim - yr)} of Roth IRA room left per year`, d:`You're contributing ${fmt(yr)}/yr of the ${fmt(lim)} limit. Adding ${fmt((lim - yr)/12)}/mo would max it out.`}); else out.push({k:'good', i:'check', t:'Roth IRA is maxed', d:`${fmt(yr)}/yr meets the ${fmt(lim)} limit.`}); }
   S.accounts.filter(a => ['savings','bond'].includes(a.type)).forEach(a => { const u = unassignedIn(a); if (u > 50 && S.goals.some(g => g.accountId === a.id)) out.push({k:'info', i:'spark', t:`${fmt(u)} in ${esc(a.name)} isn't earmarked`, d:'Assign it to a goal to get there faster.'}); if (u < -1) out.push({k:'crit', i:'alert', t:`Goals in ${esc(a.name)} exceed its balance`, d:`Goals claim ${fmt(-u)} more than the account holds. Update balances or goal amounts.`}); });
   S.accounts.filter(a => a.type === 'bond' && a.maturity).forEach(a => { const m = monthsUntil(a.maturity); if (m <= 2) out.push({k:'info', i:'info', t:`${esc(a.name)} matures ${fmtDate(a.maturity)}`, d:`Worth about ${fmt(maturityValue(a))}. Decide whether to roll it over or move it.`}); });
-  const ef = S.goals.find(g => /emergency/i.test(g.name)); const burn = T.recurring + Math.max(0, T.discretionary);
+  const ef = S.goals.find(g => /emergency/i.test(g.name)); const burn = T.recurring + Math.max(0, -T.reCF) + Math.max(0, T.discretionary);
   if (ef && burn > 0) { const m = ef.saved / burn; out.push({k: m >= 3 ? 'good' : 'warn', i: m >= 3 ? 'check' : 'alert', t:`Emergency fund covers ${m.toFixed(1)} months`, d:`Based on ${fmt(burn)}/mo of expenses and spending. 3 to 6 months is the usual target.`}); }
   S.recurring.filter(r => r.freq === 'monthly').forEach(r => { const sp = spentRecurItem(r); if (r.amount > 0 && sp > r.amount + 0.5) out.push({k:'warn', i:'alert', t:`${esc(r.name)} cost more than planned`, d:`${fmt(sp)} this month vs ${fmt(r.amount)} planned.`}); });
+  ownedProps().forEach(p => { const c = calcProp(p); if (c.rent && c.cf < 0) out.push({k:'warn', i:'house', t:`${esc(p.name)} loses ${fmt(-c.cf)}/mo`, d:'Rent doesn\'t cover the mortgage and costs. Check the breakdown in Real estate.'}); });
   if (!out.length) out.push({k:'good', i:'check', t:'Everything looks on track', d:'Nice work. Keep logging and check back after payday.'});
   return out.slice(0, 6);
 }
@@ -796,7 +879,7 @@ function goalCard(g) {
   const st = goalStatus(g); const req = goalRequired(g); const fm = goalFinish(g);
   const p = g.target ? g.saved / g.target : 0;
   return `<div class="card goal ${g.status === 'paused' ? 'paused' : ''}">
-    <div class="top"><div><div class="name">${esc(g.name)}</div><div class="small muted">${esc(acctName(g.accountId))} · ${['','High','Medium','Low'][g.priority]} priority</div></div><span class="chip ${st.k}">${ic(st.icon)}${st.l}</span></div>
+    <div class="top"><div><div class="name">${esc(g.name)}</div><div class="small muted">${esc(acctName(g.accountId))} · ${['','High','Medium','Low'][g.priority]} priority${reOn() && g.propertyId && S.properties.find(p => p.id === g.propertyId) ? ' · 🏠 ' + esc(S.properties.find(p => p.id === g.propertyId).name) : ''}</div></div><span class="chip ${st.k}">${ic(st.icon)}${st.l}</span></div>
     <div class="amounts"><span><b class="num">${fmt(g.saved)}</b> saved</span><span class="num">${pct(p)} of ${fmt(g.target)}</span></div>
     ${progress(p, st.k === 'crit' ? 'var(--crit)' : 'var(--s3)', true)}
     <div class="meta">
@@ -811,11 +894,11 @@ function goalCard(g) {
 
 function viewPlan() {
   const T = totals();
-  const rule = T.income ? [{l:'Needs', v:T.recurNeed / T.income, t:.5}, {l:'Wants', v:(T.recurring - T.recurNeed + Math.max(0,T.discretionary)) / T.income, t:.3}, {l:'Saving & investing', v:(T.goals + T.investing)/T.income, t:.2}] : [];
+  const rule = T.income ? [{l:'Needs', v:(T.recurNeed + Math.max(0, -T.reCF)) / T.income, t:.5}, {l:'Wants', v:(T.recurring - T.recurNeed + Math.max(0,T.discretionary)) / T.income, t:.3}, {l:'Saving & investing', v:(T.goals + T.investing)/T.income, t:.2}] : [];
   const evSp = spentThisMonth(EVERYDAY);
   const regular = S.incomes.filter(i => i.freq !== 'oneoff'), oneoff = S.incomes.filter(i => i.freq === 'oneoff');
   const recRow = r => { const sp = spentRecurItem(r); const m = recurMonthly(r); const monthly = r.freq === 'monthly';
-    return `<div class="li" style="cursor:pointer" data-act="editrecur" data-id="${r.id}"><div class="grow"><div class="t">${esc(r.name)} ${r.kind === 'want' ? '<span class="chip">want</span>' : ''}</div><div class="s num">${monthly ? '' : fmt2(r.amount) + ' ' + (FREQ[r.freq]?.l || '').toLowerCase() + ' · '}${r.next ? 'next ' + fmtDate(r.next) + (r.auto ? ' · auto-logs' : '') : 'no due date'}${monthly ? ' · ' + (sp >= m - 0.005 && m > 0 ? '<span class="up">paid ✓</span>' : fmt(sp) + ' paid') : ''}</div></div><div class="amt num">${fmt2(m)}${monthly ? '' : '<div class="s">per month</div>'}</div></div>`; };
+    return `<div class="li" style="cursor:pointer" data-act="editrecur" data-id="${r.id}"><div class="grow"><div class="t">${esc(r.name)} ${r.kind === 'want' ? '<span class="chip">want</span>' : ''}${T.replaced.has(r.id) ? ' <span class="chip info">replaced by your home</span>' : ''}</div><div class="s num">${monthly ? '' : fmt2(r.amount) + ' ' + (FREQ[r.freq]?.l || '').toLowerCase() + ' · '}${r.next ? 'next ' + fmtDate(r.next) + (r.auto ? ' · auto-logs' : '') : 'no due date'}${monthly ? ' · ' + (sp >= m - 0.005 && m > 0 ? '<span class="up">paid ✓</span>' : fmt(sp) + ' paid') : ''}</div></div><div class="amt num">${fmt2(m)}${monthly ? '' : '<div class="s">per month</div>'}</div></div>`; };
   const incRow = i => `<div class="li" style="cursor:pointer" data-act="editincome" data-id="${i.id}"><div class="grow"><div class="t">${esc(i.name)} ${i.active === false && i.freq !== 'oneoff' ? '<span class="chip">Not counted</span>' : ''}</div><div class="s num">${i.freq === 'oneoff' ? (i.date ? 'expected ' + fmtDate(i.date) : 'one-time') + ' · ' + (Object.values(i.alloc||{}).some(v => v > 0) ? 'custom split set' : 'split not set yet') : fmt2(i.amount) + ' · ' + (FREQ[i.freq]?.l || '')} → ${esc(acctName(i.accountId))}</div></div><div class="amt num">${i.freq === 'oneoff' ? fmt2(i.amount) + `<div class="s"><a href="#" data-act="splitthis" data-id="${i.id}">Split it</a></div>` : fmt2(incomeMonthly(i)) + '<div class="s">per month</div>'}</div></div>`;
   const total = v => `<div class="row between" style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px;font-weight:650"><span>Total</span><span class="num">${fmt2(v)}/mo</span></div>`;
   return header('Budget & monthly plan', 'Income in, every dollar given a job', `<button class="btn" data-act="addrecur">${ic('plus')}Recurring expense</button><button class="btn primary" data-act="addincome">${ic('plus')}Income</button>`) + `
@@ -823,6 +906,7 @@ function viewPlan() {
     <div class="card"><h2>Monthly disposable income</h2><p class="hint">Whatever is left after every recurring expense, investment and goal. It updates automatically when you change anything else.</p>
       <div class="flow">
         <div class="fr"><span class="k"><span class="dot" style="background:var(--s6)"></span>Income</span><span class="num">${fmt2(T.income)}</span></div>
+        ${reOn() && ownedProps().length ? `<div class="fr"><span class="k"><span class="dot" style="background:var(--s8)"></span>Real estate cash flow</span><span class="num ${T.reCF < 0 ? 'down' : ''}">${T.reCF < 0 ? '−' : '+'}${fmt2(Math.abs(T.reCF))}</span></div>` : ''}
         <div class="fr"><span class="k"><span class="dot" style="background:var(--s1)"></span>Recurring monthly expenses</span><span class="num">−${fmt2(T.recurring)}</span></div>
         <div class="fr"><span class="k"><span class="dot" style="background:var(--s7)"></span>Investing</span><span class="num">−${fmt2(T.investing)}</span></div>
         <div class="fr"><span class="k"><span class="dot" style="background:var(--s3)"></span>Goal savings</span><span class="num">−${fmt2(T.goals)}</span></div>
@@ -864,6 +948,7 @@ function splitPlan(amount, incomeId) {
   } else {
     const share = amount / (T.income || 1);
     if (T.recurring) rows.push({key:'recur', label:RECUR, group:'Expenses', accountId:home, amt:T.recurring * share});
+    if (T.reCF < 0) rows.push({key:'reprop', label:'Property costs (mortgage etc.)', group:'Expenses', accountId:home, amt:-T.reCF * share});
     S.investing.filter(x => !x.external).forEach(x => rows.push({key:'i'+x.id, label:x.name, group:'Investing', accountId:x.accountId, amt:num(x.amount) * share}));
     S.goals.filter(g => g.status === 'active' && g.monthly > 0).forEach(g => rows.push({key:'g'+g.id, label:g.name, group:'Goal', accountId:g.accountId, goalId:g.id, amt:g.monthly * share}));
     rows.forEach(r => { if (UI.splitOverrides[r.key] != null) r.amt = UI.splitOverrides[r.key]; });
@@ -986,15 +1071,17 @@ function viewProject() {
       ${sched.map(s => `<tr><td>${s.m}</td><td>${fmtMonth(s.d)}</td><td class="r num">${fmt(s.start)}</td><td class="r num">${fmt(s.dep)}</td><td class="r num">${fmt2(s.int)}</td><td class="r num ${s.w?'down':''}">${s.w ? '−' + fmt(s.w) + ' <span class="muted small">' + esc(s.names) + '</span>' : ''}</td><td class="r num ${s.end<0?'down':''}">${fmt(s.end)}</td></tr>`).join('')}
       </tbody></table></div></details></div>`;
   }
-  if (retAccts.length) {
+  const rePs = reProps();
+  if (retAccts.length || rePs.length) {
     const st = S.settings; const age = num(st.age); const years = Math.max(0, num(st.retireAge) - age); const n = Math.round(years * 12);
     UI.retAcctM = UI.retAcctM || {};
     const rows = retAccts.map(a => { const rate = a.apy || st.retReturn; const planM = S.investing.filter(x => x.accountId === a.id).reduce((s,x)=>s+num(x.amount),0); const m = UI.retAcctM[a.id] ?? planM; const r = rate/12; const f = Math.pow(1+r, n); return {a, rate, m, bal:balance(a), fv: balance(a)*f + (r ? m*(f-1)/r : m*n)}; });
-    const total = rows.reduce((s,x) => s + x.fv, 0), now = rows.reduce((s,x) => s + x.bal, 0), mTot = rows.reduce((s,x) => s + x.m, 0);
+    const reRows = rePs.map(p => ({p, now:calcProp(p).equity, fv:calcProp(p, years).equity}));
+    const total = rows.reduce((s,x) => s + x.fv, 0) + reRows.reduce((s,x) => s + x.fv, 0), now = rows.reduce((s,x) => s + x.bal, 0) + reRows.reduce((s,x) => s + x.now, 0), mTot = rows.reduce((s,x) => s + x.m, 0);
     const pts = []; const bals = rows.map(x => x.bal);
     pts.push({x:String(Math.floor(age)), y:now, label:'Age ' + age + ' · today'});
-    for (let y = 1; y <= Math.ceil(years); y++) { for (let k = 0; k < 12; k++) rows.forEach((x,i) => bals[i] = bals[i] * (1 + x.rate/12) + x.m); pts.push({x:String(Math.floor(age + y)), y:bals.reduce((s,v)=>s+v,0), label:'Age ' + (age + y) + ' · ' + (new Date().getFullYear() + y), extra: rows.map((x,i) => [x.a.name, fmt(bals[i])])}); }
-    out += `<div class="card" style="margin-top:16px"><div class="card-head"><div><h2>All long-term accounts</h2><p class="hint">Every retirement and investment account together, from age ${age} to ${st.retireAge}. Change a monthly amount to try a what-if (your budget isn't changed). Tap an account name to edit its return.</p></div></div>
+    for (let y = 1; y <= Math.ceil(years); y++) { for (let k = 0; k < 12; k++) rows.forEach((x,i) => bals[i] = bals[i] * (1 + x.rate/12) + x.m); const reEq = reRows.map(x => calcProp(x.p, Math.min(y, years)).equity); pts.push({x:String(Math.floor(age + y)), y:bals.reduce((s,v)=>s+v,0) + reEq.reduce((s,v)=>s+v,0), label:'Age ' + (age + y) + ' · ' + (new Date().getFullYear() + y), extra: [...rows.map((x,i) => [x.a.name, fmt(bals[i])]), ...reRows.map((x,i) => [x.p.name + ' equity', fmt(reEq[i])])]}); }
+    out += `<div class="card" style="margin-top:16px"><div class="card-head"><div><h2>All long-term accounts</h2><p class="hint">Every retirement and investment account${rePs.length ? ' plus real estate equity' : ''} together, from age ${age} to ${st.retireAge}. Change a monthly amount to try a what-if (your budget isn't changed). Tap an account name to edit its return.</p></div></div>
       <div class="grid g4" style="margin-bottom:12px">
         <div class="kpi"><div class="label">Today</div><div class="value num" style="font-size:20px">${fmt(now)}</div></div>
         <div class="kpi"><div class="label">Contributing</div><div class="value num" style="font-size:20px">${fmt(mTot)}/mo</div></div>
@@ -1003,6 +1090,7 @@ function viewProject() {
       </div>
       <div class="grid g2"><div class="scroll-x"><table class="tbl"><thead><tr><th>Account</th><th class="r">Now</th><th class="r">Return</th><th class="r">Monthly</th><th class="r">At ${st.retireAge}</th></tr></thead><tbody>
         ${rows.map(x => `<tr><td><a href="#" data-act="editacct" data-id="${x.a.id}">${esc(x.a.name)}</a></td><td class="r num">${fmtK(x.bal)}</td><td class="r num"><a href="#" data-act="editacct" data-id="${x.a.id}">${(x.rate*100).toFixed(1)}%</a></td><td class="r"><input class="inp inline num" style="width:84px;text-align:right" inputmode="decimal" data-act="retAcctM" data-id="${x.a.id}" value="${round2(x.m)}"></td><td class="r num"><b>${fmtK(x.fv)}</b></td></tr>`).join('')}
+        ${reRows.map(x => `<tr><td><a href="#" data-act="nav" data-v="re">🏠 ${esc(x.p.name)}</a>${x.p.status === 'owned' ? '' : ' <span class="chip info">what-if</span>'}</td><td class="r num">${fmtK(x.now)}</td><td class="r num">${num(x.p.appreciation)}%</td><td class="r num muted">equity</td><td class="r num"><b>${fmtK(x.fv)}</b></td></tr>`).join('')}
         <tr style="font-weight:650"><td>Total</td><td class="r num">${fmtK(now)}</td><td></td><td class="r num">${fmt(mTot)}</td><td class="r num">${fmtK(total)}</td></tr>
       </tbody></table>${Object.keys(UI.retAcctM).length ? '<p class="small"><a href="#" data-act="retReset">Reset to my plan</a></p>' : ''}</div>
       <div>${lineChart('retall', pts, {name:'Total', aria:'Combined long-term accounts by age', color:'var(--s7)', xTicks:8})}</div></div></div>`;
@@ -1030,6 +1118,49 @@ function viewProject() {
   return out;
 }
 
+function viewRE() {
+  const props = S.properties; const owned = props.filter(p => p.status === 'owned');
+  const C = new Map(props.map(p => [p, calcProp(p)]));
+  const sum = (arr, f) => arr.reduce((s,p) => s + f(C.get(p)), 0);
+  const yrs = UI.reYears || 10; const inc = props.filter(p => p.status === 'owned' || UI.reWhatIf !== false);
+  const pts = []; for (let y = 0; y <= yrs; y++) pts.push({x: y ? String(new Date().getFullYear() + y).slice(2).padStart(3,"'") : 'Now', y: inc.reduce((s,p) => s + calcProp(p, y).equity, 0), label: y ? `${new Date().getFullYear() + y} (year ${y})` : 'Today', extra: inc.map(p => [p.name, fmt(calcProp(p, y).equity)])});
+  const cumCF = p => { let t = 0; for (let m = 0; m < yrs * 12; m++) t += calcProp(p, m / 12).cf; return t; };
+  const card = p => { const c = C.get(p); const goals = S.goals.filter(g => g.propertyId === p.id);
+    const line = (l, v, neg) => `<div class="fr"><span class="k">${l}</span><span class="num">${neg && v ? '−' : ''}${fmt2(Math.abs(v))}</span></div>`;
+    return `<div class="card goal ${p.status === 'owned' ? '' : 'paused'}" style="opacity:1">
+      <div class="top"><div><div class="name">${esc(p.name)}</div><div class="small muted">${PROP_TYPES[p.type] || ''}${p.purchaseDate && p.status === 'owned' ? ' · bought ' + fmtDate(p.purchaseDate) : ''}</div></div>
+        <button class="chip ${p.status === 'owned' ? 'good' : 'info'}" style="border:0;cursor:pointer" data-act="propStatus" data-id="${p.id}" title="Tap to switch">${p.status === 'owned' ? ic('check') + 'Owned' : ic('spark') + 'What-if'}</button></div>
+      <div class="prop-metrics">
+        <div>Value<b class="num">${fmtK(c.value)}</b></div><div>Equity<b class="num">${fmtK(c.equity)}</b></div>
+        <div>Cash flow<b class="num ${c.cf < 0 ? 'down' : 'up'}">${c.cf < 0 ? '−' : '+'}${fmt(Math.abs(c.cf))}<span class="small muted">/mo</span></b></div>
+        <div>${c.rent ? 'Cash-on-cash' : 'Loan left'}<b class="num">${c.rent ? pct(c.coc, 1) : fmtK(c.bal)}</b></div>
+      </div>
+      ${progress(c.value ? c.equity / c.value : 0, 'var(--s3)')}<div class="row between small muted"><span>${pct(c.value ? c.equity / c.value : 0)} equity · loan ${fmt(c.bal)}</span><span>${c.rent ? 'cap rate ' + pct(c.cap, 1) : ''}</span></div>
+      ${goals.map(g => `<div class="small"><span class="chip ${g.status === 'done' || g.saved >= g.target ? 'good' : 'info'}">${ic('goal')}${esc(g.name)}</span> <span class="num muted">${fmt(g.saved)} of ${fmt(g.target)}${g.valueAdd ? ` · adds ${fmt(g.valueAdd)} value` : ''}</span></div>`).join('')}
+      <details><summary>Monthly breakdown</summary><div class="flow" style="margin-top:8px">
+        ${line('Rent', c.rent)}${line('Vacancy', c.vac, 1)}${line('Taxes, insurance, HOA, utilities', c.fixed, 1)}${line('Maintenance / capex', c.maint, 1)}${line('Management', c.mgmt, 1)}
+        <div class="fr" style="font-weight:600"><span>Net operating income</span><span class="num">${fmt2(c.noiMo)}</span></div>
+        ${line('Mortgage (principal + interest)', c.debt, 1)}
+        <div class="fr total"><span>Cash flow</span><span class="num ${c.cf < 0 ? 'down' : ''}">${fmt2(c.cf)}</span></div>
+        <div class="small muted" style="margin-top:6px">Cash invested ${fmt(c.cash)} (down ${fmt(c.down)} + closing ${fmt(c.closing)} + repairs ${fmt(c.repairs)}) · loan ${fmt(c.loan)} at ${num(p.rate)}% for ${num(p.term) || 30} yrs · ${num(p.appreciation)}%/yr appreciation${p.replacesId && S.recurring.find(r => r.id === p.replacesId) ? ` · replaces your "${esc(S.recurring.find(r => r.id === p.replacesId).name)}" expense once owned` : ''}</div>
+      </div></details>
+      <div class="row"><button class="btn sm" data-act="editprop" data-id="${p.id}">${ic('edit')}Edit</button><button class="btn sm" data-act="propgoal" data-id="${p.id}">${ic('goal')}Add a goal for it</button></div>
+    </div>`; };
+  return header('Real estate', 'Cash flow, equity and appreciation for every property', `<span class="row small muted">Real estate <button class="switch on" data-act="toggleRE" aria-label="Turn real estate off"></button></span><button class="btn primary" data-act="addprop">${ic('plus')}Add property</button>`) + `
+  <div class="grid g4">
+    <div class="card kpi"><div class="label">Owned value</div><div class="value num">${fmt(sum(owned, c => c.value))}</div><div class="foot">${owned.length} owned · ${props.length - owned.length} what-if</div></div>
+    <div class="card kpi"><div class="label">Owned equity</div><div class="value num">${fmt(sum(owned, c => c.equity))}</div><div class="foot">counts in your net worth</div></div>
+    <div class="card kpi"><div class="label">Monthly cash flow</div><div class="value num ${sum(owned, c => c.cf) < 0 ? 'down' : 'up'}">${fmt(sum(owned, c => c.cf))}</div><div class="foot">from owned properties, in your budget</div></div>
+    <div class="card kpi"><div class="label">Loan balance</div><div class="value num">${fmt(sum(owned, c => c.bal))}</div><div class="foot">${fmt(sum(owned, c => c.pi))}/mo in mortgage payments</div></div>
+  </div>
+  <div class="grid g3" style="margin-top:16px">${props.map(card).join('') || `<div class="card empty span2">No properties yet. Add one as a <b>What-if</b> to run the numbers on a deal. It won't touch your net worth or budget until you mark it Owned.</div>`}</div>
+  ${inc.length ? `<div class="card" style="margin-top:16px"><div class="card-head"><div><h2>Equity projection</h2><p class="hint">Appreciation plus mortgage paydown${UI.reWhatIf !== false ? ', including what-if properties' : ', owned only'}</p></div>
+    <div class="row"><label class="check small"><input type="checkbox" data-act="reWhatIf" ${UI.reWhatIf !== false ? 'checked' : ''}> Include what-if</label><select class="inp inline" data-act="reYears">${[5,10,20,30].map(n => `<option value="${n}" ${n === yrs ? 'selected' : ''}>${n} yrs</option>`).join('')}</select></div></div>
+    ${lineChart('reeq', pts, {name:'Total equity', aria:'Projected real estate equity', color:'var(--s3)', xTicks:yrs > 10 ? 8 : yrs + 1})}
+    <div class="scroll-x" style="margin-top:10px"><table class="tbl"><thead><tr><th>Property</th><th class="r hide-sm">Equity now</th><th class="r">Value in ${yrs} yrs</th><th class="r hide-sm">Loan left</th><th class="r">Equity</th><th class="r">Total cash flow</th></tr></thead><tbody>
+      ${inc.map(p => { const f = calcProp(p, yrs); return `<tr><td>${esc(p.name)} ${p.status === 'owned' ? '' : '<span class="chip info">what-if</span>'}</td><td class="r num hide-sm">${fmt(C.get(p).equity)}</td><td class="r num">${fmt(f.value)}</td><td class="r num hide-sm">${fmt(f.bal)}</td><td class="r num"><b>${fmt(f.equity)}</b></td><td class="r num ${cumCF(p) < 0 ? 'down' : 'up'}">${fmt(cumCF(p))}</td></tr>`; }).join('')}
+    </tbody></table></div><p class="small muted">Rent and costs are kept flat (no inflation), so cash flow is a conservative estimate. Values grow at each property's appreciation rate.</p></div>` : ''}`;
+}
 function viewSettings() {
   const st = S.settings;
   return header('Settings', 'Accounts, assumptions, privacy and backups') + `
@@ -1053,6 +1184,8 @@ function viewSettings() {
         : `<p class="small">Add a passcode to encrypt your data and require it every time the app opens.</p><button class="btn primary" data-act="setpass">${ic('lock')}Set a passcode</button>`)
         : '<p class="small muted">Passcode encryption needs a secure context (https or a local file) and isn\'t available here.</p>'}
       <p class="small muted" style="margin-top:12px">If you forget the passcode the data can't be recovered, so keep a backup.</p></div>
+    <div class="card"><div class="card-head"><div><h2>Real estate</h2><p class="hint">${reOn() ? 'On: the Real estate tab is visible and owned properties count in net worth and your budget.' : 'Off: hidden everywhere. Your properties are kept, so you can turn it back on any time.'}</p></div><button class="switch ${reOn() ? 'on' : ''}" data-act="toggleRE" aria-label="Real estate on or off"></button></div>
+      ${reOn() ? `<p class="small muted">${S.properties.length} propert${S.properties.length === 1 ? 'y' : 'ies'} · <a href="#" data-act="nav" data-v="re">Open Real estate</a></p>` : ''}</div>
     <div class="card"><h2>Backup &amp; move between devices</h2><p class="hint">Export a backup file, then import it on your phone or another computer.</p>
       <div class="row"><button class="btn primary" data-act="export">${ic('down')}Export backup</button><button class="btn" data-act="import">Import backup</button><button class="btn" data-act="csv">Transactions CSV</button></div>
       <p class="small muted" style="margin-top:12px">Importing replaces the data on this device. Backups are plain files, so store them somewhere private.</p>
@@ -1060,7 +1193,7 @@ function viewSettings() {
   </div>
   <p class="small muted" style="text-align:center;margin-top:20px">Northstar v${APPVER} · works offline · ${location.protocol === 'file:' ? 'running from a local file' : 'installed web app'}</p>`;
 }
-const VIEW_FN = { home:viewHome, goals:viewGoals, plan:viewPlan, split:viewSplit, activity:viewActivity, project:viewProject, settings:viewSettings };
+const VIEW_FN = { re:viewRE, home:viewHome, goals:viewGoals, plan:viewPlan, split:viewSplit, activity:viewActivity, project:viewProject, settings:viewSettings };
 
 /* ---------- events ---------- */
 document.addEventListener('click', async e => {
@@ -1071,11 +1204,16 @@ document.addEventListener('click', async e => {
   const g = id ? S.goals.find(x => x.id === id) : null;
   switch (a) {
     case 'nav': VIEW = el.dataset.v; renderApp(); scrollTo(0,0); break;
-    case 'more': openForm({ title:'More', fields:[{type:'html', html:`<div class="list">${VIEWS.filter(v => !MOBILE_NAV.includes(v.k)).map(v => `<button type="button" class="nav-btn" data-act="nav" data-v="${v.k}" style="padding:14px 6px">${ic(v.i)}${v.l}</button>`).join('')}${cryptoKey ? `<button type="button" class="nav-btn" data-act="lock" style="padding:14px 6px">${ic('lock')}Lock now</button>` : ''}</div>`}], onSave:()=>{}, saveLabel:'Close' }); break;
+    case 'more': openForm({ title:'More', fields:[{type:'html', html:`<div class="list">${VIEWS.filter(v => !MOBILE_NAV.includes(v.k) && (v.k !== 're' || reOn())).map(v => `<button type="button" class="nav-btn" data-act="nav" data-v="${v.k}" style="padding:14px 6px">${ic(v.i)}${v.l}</button>`).join('')}${cryptoKey ? `<button type="button" class="nav-btn" data-act="lock" style="padding:14px 6px">${ic('lock')}Lock now</button>` : ''}</div>`}], onSave:()=>{}, saveLabel:'Close' }); break;
     case 'quickadd': closeModal(); editTxn(); break;
     case 'quickexp': editTxn(null, {category:EVERYDAY}); break;
     case 'move': editTxn(null, {type:'Transfer', category:''}); break;
     case 'retReset': UI.retAcctM = {}; refresh(); break;
+    case 'toggleRE': S.settings.realEstate = !reOn(); save(); toast(reOn() ? 'Real estate on' : 'Real estate off (your properties are kept)'); if (reOn() && VIEW === 'settings') VIEW = 're'; refresh(); break;
+    case 'addprop': editProperty(); break;
+    case 'editprop': editProperty(S.properties.find(x => x.id === id)); break;
+    case 'propStatus': { const pr = S.properties.find(x => x.id === id); if (pr.status !== 'owned' && !pr.purchaseDate) pr.purchaseDate = todayISO(); pr.status = pr.status === 'owned' ? 'whatif' : 'owned'; save(); refresh(); toast(pr.status === 'owned' ? `${pr.name} now counts in your net worth and budget` : `${pr.name} is a what-if again`); break; }
+    case 'propgoal': { const pr = S.properties.find(x => x.id === id); const c = calcProp(pr); editGoal(); setTimeout(() => { const f = n => document.getElementById('f_' + n); if (f('name')) { f('name').value = (pr.status === 'owned' ? 'Renovation: ' : 'Down payment: ') + pr.name; f('target').value = pr.status === 'owned' ? '' : Math.round(c.down + c.closing + c.repairs); if (f('propertyId')) f('propertyId').value = pr.id; f('spend').checked = true; } }, 0); break; }
     case 'editrate': editAccount(acct(id)); break;
     case 'splitthis': UI.splitIncome = id; UI.splitAmt = null; UI.splitOverrides = {}; VIEW = 'split'; renderApp(); scrollTo(0,0); break;
     case 'addrecur': editRecurring(); break;
@@ -1126,6 +1264,8 @@ document.addEventListener('change', e => {
   if (a === 'projAcct') { UI.projAcct = el.value; refresh(); }
   if (a === 'projMonths') { S.settings.projMonths = +el.value; save(); refresh(); }
   if (a === 'retAcct') { UI.retAcct = el.value; UI.retMonthly = null; refresh(); }
+  if (a === 'reYears') { UI.reYears = +el.value; refresh(); }
+  if (a === 'reWhatIf') { UI.reWhatIf = el.checked; refresh(); }
   if (a === 'retAcctM') { UI.retAcctM[el.dataset.id] = num(el.value); refresh(); }
   if (a === 'splitInc') { UI.splitIncome = el.value; UI.splitAmt = null; UI.splitOverrides = {}; refresh(); }
   if (a === 'splitAmt') { UI.splitAmt = num(el.value); refresh(); }
