@@ -218,6 +218,44 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 .pin{font-size:22px;letter-spacing:.3em;text-align:center}
 details summary{cursor:pointer;color:var(--accent);font-weight:550;font-size:13.5px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+/* ---------- style options (Settings → Look) ---------- */
+/* Soft: warm background, borderless cards, rounder corners, filled nav, gradient hero */
+:root[data-style="soft"]{--radius:20px}
+:root[data-style="soft"]:where(:not([data-theme="dark"])){--bg:#f5f3ef;--surface-2:#f6f4f1;--border:#ece8e1;--accent:#4f46e5;--accent-soft:#eceafd;--shadow:0 1px 2px rgba(40,30,10,.03),0 6px 24px rgba(40,30,10,.06)}
+@media (prefers-color-scheme: dark){:root[data-style="soft"]:where(:not([data-theme="light"])){--accent:#7c74f0;--accent-soft:#25234a}}
+:root[data-style="soft"][data-theme="dark"]{--accent:#7c74f0;--accent-soft:#25234a}
+:root[data-style="soft"] .card{border-color:transparent}
+:root[data-style="soft"] .side{border-right:0;background:transparent}
+:root[data-style="soft"] .nav-btn{border-radius:12px}
+:root[data-style="soft"] .side .nav-btn.on{background:var(--accent);color:#fff}
+:root[data-style="soft"] .btn{border-radius:12px}
+:root[data-style="soft"] .kpi.hero{background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;border:0}
+:root[data-style="soft"] .kpi.hero .label,:root[data-style="soft"] .kpi.hero .foot,:root[data-style="soft"] .kpi.hero .foot .up,:root[data-style="soft"] .kpi.hero .foot .down{color:rgba(255,255,255,.85)}
+:root[data-style="soft"] .topbar h1{font-size:28px}
+/* Crisp: white, hairline borders, no shadows, ink-black actions, small uppercase labels */
+:root[data-style="crisp"]{--radius:12px}
+:root[data-style="crisp"]:where(:not([data-theme="dark"])){--bg:#ffffff;--surface:#ffffff;--surface-2:#f6f6f7;--border:#e7e7ea;--accent:#111318;--accent-soft:#f1f1f3;--shadow:none}
+@media (prefers-color-scheme: dark){:root[data-style="crisp"]:where(:not([data-theme="light"])){--accent:#f2f2f2;--accent-soft:#26272b;--shadow:none}}
+:root[data-style="crisp"][data-theme="dark"]{--accent:#f2f2f2;--accent-soft:#26272b;--shadow:none}
+:root[data-style="crisp"] .btn.primary{color:var(--surface)}
+:root[data-style="crisp"] a{color:var(--s1)}
+:root[data-style="crisp"] .side{background:var(--surface-2)}
+:root[data-style="crisp"] .kpi .label,:root[data-style="crisp"] .card h2{text-transform:uppercase;letter-spacing:.06em;font-size:11.5px;font-weight:650;color:var(--text-2)}
+:root[data-style="crisp"] .kpi .value{font-weight:600;letter-spacing:-.03em}
+:root[data-style="crisp"] .topbar h1{font-weight:650;letter-spacing:-.03em}
+:root[data-style="crisp"] .bar{border:0;height:6px}
+/* Navy: dark navy sidebar, teal accent, navy hero card */
+:root[data-style="navy"]:where(:not([data-theme="dark"])){--bg:#f2f4f8;--accent:#0e8f7e;--accent-soft:#e2f4f1}
+@media (prefers-color-scheme: dark){:root[data-style="navy"]:where(:not([data-theme="light"])){--accent:#2bb5a2;--accent-soft:#12302c}}
+:root[data-style="navy"][data-theme="dark"]{--accent:#2bb5a2;--accent-soft:#12302c}
+:root[data-style="navy"] .side{background:#0f1b2d;border-right:0;color:#e8edf5}
+:root[data-style="navy"] .side .nav-btn{color:#a9b4c6}
+:root[data-style="navy"] .side .nav-btn:hover{background:rgba(255,255,255,.06);color:#fff}
+:root[data-style="navy"] .side .nav-btn.on{background:rgba(43,181,162,.18);color:#5fe0cd}
+:root[data-style="navy"] .side .muted{color:#8090a8}
+:root[data-style="navy"] .kpi.hero{background:#0f1b2d;color:#fff;border-color:#0f1b2d}
+:root[data-style="navy"] .kpi.hero .label,:root[data-style="navy"] .kpi.hero .foot{color:#a9b4c6}
+:root[data-style="navy"] .kpi.hero .foot .up{color:#5fe0cd}
 </style>
 </head>
 <body>
@@ -1730,6 +1768,7 @@ function viewSettings() {
         <div class="field"><label>Roth IRA yearly limit</label><input class="inp num" inputmode="decimal" data-set="rothLimit" data-num="1" value="${st.rothLimit}"></div>
         <div class="field"><label>Default investment return %</label><input class="inp num" inputmode="decimal" data-set="retReturn" data-pct="1" value="${round2(st.retReturn*100)}"></div>
         <div class="field"><label>Theme</label><select class="inp" data-set="theme">${['system','light','dark'].map(t => `<option ${st.theme===t?'selected':''}>${t}</option>`).join('')}</select></div>
+        <div class="field"><label>Look</label><select class="inp" data-set="look">${[['classic','Classic'],['soft','Soft'],['crisp','Crisp'],['navy','Navy']].map(([v,l]) => `<option value="${v}" ${(st.look||'classic')===v?'selected':''}>${l}</option>`).join('')}</select></div>
       </div></div>
     ${syncCard()}
     <div class="card"><h2>Privacy &amp; passcode</h2><p class="hint">${user ? 'Stored on this device and synced to your private account.' : 'Everything is stored only in this browser on this device.'} The app talks to nothing except your own sync account.</p>
@@ -1849,7 +1888,7 @@ document.addEventListener('change', e => {
   if (a === 'splitAmt') { UI.splitAmt = num(el.value); refresh(); }
   if (a === 'splitRow') { UI.splitOverrides[el.dataset.key] = num(el.value); refresh(); }
   if (a === 'splitPct') { const inc = S.incomes.find(i => i.id === UI.splitIncome); if (inc) { inc.alloc = inc.alloc || {}; const v = num(el.value); if (v > 0) inc.alloc[el.dataset.key] = v; else delete inc.alloc[el.dataset.key]; save(); refresh(); } }
-  if (el.dataset.set) { const k = el.dataset.set; S.settings[k] = el.dataset.pct ? num(el.value)/100 : el.dataset.num ? num(el.value) : el.value; save(); if (k === 'theme') applyTheme(); refresh(); }
+  if (el.dataset.set) { const k = el.dataset.set; S.settings[k] = el.dataset.pct ? num(el.value)/100 : el.dataset.num ? num(el.value) : el.value; save(); if (k === 'theme' || k === 'look') applyTheme(); refresh(); }
 });
 document.addEventListener('toggle', e => { if (e.target.dataset?.act === 'schedToggle') UI.showSched = e.target.open; }, true);
 function rerenderKeepFocus() {
@@ -1857,7 +1896,7 @@ function rerenderKeepFocus() {
   const y = scrollY; renderApp(); scrollTo(0, y);
   if (sel) { const n = document.querySelector(`[data-act="${sel}"]`); if (n) { n.focus(); try { if (pos != null) n.setSelectionRange(pos, pos); } catch {} } }
 }
-function applyTheme() { const t = S?.settings?.theme || 'system'; if (t === 'system') document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme = t; }
+function applyTheme() { const t = S?.settings?.theme || 'system'; if (t === 'system') document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme = t; const st = S?.settings?.look || 'classic'; if (st === 'classic') document.documentElement.removeAttribute('data-style'); else document.documentElement.dataset.style = st; }
 
 /* ---------- import / export ---------- */
 function download(name, text, type) { const b = new Blob([text], {type}); const u = URL.createObjectURL(b); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 1000); }
