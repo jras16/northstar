@@ -178,6 +178,9 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 /* misc */
 .muted{color:var(--text-2)} .small{font-size:12.5px}
 .empty{text-align:center;color:var(--text-2);padding:28px 10px}
+.tl-year{font-weight:700;font-size:13px;color:var(--text-2);margin:14px 0 2px;letter-spacing:.02em}
+.tl-year:first-child{margin-top:0}
+.tl-ic{width:28px;height:28px;flex:none;display:grid;place-items:center;border-radius:8px;background:var(--surface-2,rgba(127,127,127,.08));font-size:15px}
 .insight{display:flex;gap:12px;padding:11px 0;border-top:1px solid var(--border)}
 .insight:first-child{border-top:0}
 .insight .ic{width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;flex:none}
@@ -256,6 +259,10 @@ const I = {
   down:'<path d="M12 5v14M5 12l7 7 7-7"/>',
   pause:'<path d="M9 5v14M15 5v14"/>',
   edit:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  card:'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/>',
+  brief:'<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/>',
+  flag:'<path d="M4 21V4M4 4h12l-2 4 2 4H4"/>',
+  shield:'<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>',
   more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
 };
 const ic = (n, extra='') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${I[n]}</svg>`;
@@ -292,26 +299,28 @@ const SERIES = ['var(--s1)','var(--s2)','var(--s3)','var(--s4)','var(--s5)','var
 function blankState() {
   return {
     app:'northstar', version:APPVER, created:todayISO(),
-    settings:{ name:'', age:25, retireAge:59.5, rothLimit:7500, retReturn:0.07, theme:'system', autoLockMin:5, projMonths:60, realEstate:false, salary:0 },
+    settings:{ name:'', age:25, retireAge:59.5, rothLimit:7500, retReturn:0.07, theme:'system', autoLockMin:5, projMonths:60, realEstate:false, salary:0, jobTitle:'', hireDate:'', bonusPct:0, filing:'single', stateTax:0, pretaxOther:0, growContrib:true, raiseSave:50, debtMethod:'avalanche', debtExtra:0, fiSpend:0, swr:4, protection:false },
     accounts:[
       {id:'chk', name:'Checking', type:'checking', start:0, apy:0, color:0},
       {id:'sav', name:'Savings', type:'savings', start:0, apy:0.035, color:1},
     ],
-    transactions:[], incomes:[], needs:[], recurring:[], investing:[], wants:[], goals:[], properties:[],
+    transactions:[], incomes:[], needs:[], recurring:[], investing:[], wants:[], goals:[], properties:[], career:[], grants:[], life:[], sinking:[], policies:[], estate:{},
   };
 }
 function normalize(st) {
   const b = blankState();
   st = Object.assign(b, st || {});
   st.settings = Object.assign(blankState().settings, st.settings || {});
-  ['accounts','transactions','incomes','needs','recurring','investing','wants','goals','properties'].forEach(k => { if (!Array.isArray(st[k])) st[k] = []; });
+  ['accounts','transactions','incomes','needs','recurring','investing','wants','goals','properties','career','grants','life','sinking','policies'].forEach(k => { if (!Array.isArray(st[k])) st[k] = []; });
   // Bills & needs and planned wants are now all "Recurring monthly expenses"; disposable income is calculated
   st.needs.forEach(x => st.recurring.push({id:x.id, name:x.name, amount:num(x.amount), freq:'monthly', next:'', accountId:x.accountId || '', kind:'need', auto:false}));
   st.wants.filter(w => w.name.trim().toLowerCase() !== EVERYDAY.toLowerCase()).forEach(x => st.recurring.push({id:x.id, name:x.name, amount:num(x.amount), freq:'monthly', next:'', accountId:'', kind:'want', auto:false}));
   st.needs = []; st.wants = [];
   st.recurring.forEach(r => { r.amount = num(r.amount); if (!r.freq) r.freq = 'monthly'; if (r.auto == null) r.auto = !!r.next; if (!r.kind) r.kind = 'need'; });
   st.incomes.forEach(i => { if (!i.alloc) i.alloc = {}; });
-  st.accounts.forEach((a,i) => { if (a.color == null) a.color = i % 8; a.start = num(a.start); a.apy = num(a.apy); if (a.autoInterest == null) a.autoInterest = ['savings','bond'].includes(a.type); });
+  if (!st.estate || typeof st.estate !== 'object') st.estate = {};
+  st.grants.forEach(g => { g.decisions = g.decisions || {}; g.logged = g.logged || {}; });
+  st.accounts.forEach((a,i) => { if (a.color == null) a.color = i % 8; a.start = num(a.start); if (a.type === 'debt') a.start = -Math.abs(a.start); a.apy = num(a.apy); if (a.autoInterest == null) a.autoInterest = ['savings','bond'].includes(a.type); });
   st.goals.forEach(g => { g.target = num(g.target); g.saved = num(g.saved); g.monthly = num(g.monthly); g.priority = g.priority || 2; g.status = g.status || 'active'; });
   st.transactions.forEach(t => { t.amount = num(t.amount); if (t.category === 'Recurring expenses') t.category = RECUR; });
   return st;
@@ -360,7 +369,7 @@ const acct = id => S.accounts.find(a => a.id === id);
 const acctName = id => acct(id)?.name || '—';
 const balance = a => a.start + S.transactions.filter(t => t.accountId === a.id).reduce((s,t) => s + t.amount, 0);
 const isDebt = a => a.type === 'debt';
-function netWorth() { return S.accounts.reduce((s,a) => s + (isDebt(a) ? -Math.abs(balance(a)) : balance(a)), 0) + ownedProps().reduce((s,p) => s + calcProp(p).equity, 0); }
+function netWorth() { return S.accounts.reduce((s,a) => s + balance(a), 0) + ownedProps().reduce((s,p) => s + calcProp(p).equity, 0); }
 function change30(a) { const cut = isoDate(new Date(Date.now() - 30*864e5)); return S.transactions.filter(t => t.accountId === a.id && t.date >= cut).reduce((s,t)=>s+t.amount,0); }
 const recurMonthly = r => num(r.amount) * (FREQ[r.freq]?.pm ?? 1);
 function advanceDue(d, freq) { const x = parseD(d); if (freq === 'weekly') x.setDate(x.getDate() + 7); else if (freq === 'biweekly') x.setDate(x.getDate() + 14); else if (freq === 'semimonthly') x.setDate(x.getDate() + 15); else return isoDate(addMonths(x, freq === 'quarterly' ? 3 : freq === 'annual' ? 12 : 1)); return isoDate(x); }
@@ -379,7 +388,7 @@ function runRecurring() {
 function runInterest() {
   let n = 0, changed = false; const cur = monthKey(new Date());
   S.accounts.forEach(a => {
-    if (!a.autoInterest || !a.apy || isDebt(a)) return;
+    if (!a.autoInterest || !a.apy) return;
     if (!a.lastInterest) { a.lastInterest = cur; changed = true; return; }
     let guard = 0;
     while (a.lastInterest < cur && guard++ < 120) {
@@ -388,7 +397,7 @@ function runInterest() {
       if (a.maturity && date > a.maturity) continue;
       const bal = a.start + S.transactions.filter(t => t.accountId === a.id && t.date < date).reduce((s,t) => s + t.amount, 0);
       const amt = round2(bal * (Math.pow(1 + a.apy, 1/12) - 1)); const id = 'int_' + a.id + '_' + mk;
-      if (amt > 0 && !S.transactions.some(t => t.id === id)) { S.transactions.push({id, date, accountId:a.id, type:'Interest', category:'', note:'Estimated interest (auto)', amount:amt}); n++; }
+      if ((isDebt(a) ? amt < 0 : amt > 0) && !S.transactions.some(t => t.id === id)) { S.transactions.push({id, date, accountId:a.id, type:'Interest', category:'', note: isDebt(a) ? 'Estimated interest charge (auto)' : 'Estimated interest (auto)', amount:amt}); n++; }
     }
   });
   return {n, changed};
@@ -443,10 +452,12 @@ function totals() {
   const recurring = recurs.reduce((s,r) => s + recurMonthly(r), 0);
   const recurNeed = recurs.filter(r => r.kind !== 'want').reduce((s,r) => s + recurMonthly(r), 0);
   const reCF = owned.reduce((s,p) => s + calcProp(p).cf, 0);
-  const discretionary = income + reCF - recurring - investing - goals;
+  const debt = activeDebts().length ? debtPayThisMonth().reduce((s,x) => s + x.amt, 0) : 0;
+  const sinking = S.sinking.reduce((s,f) => s + sinkMonthly(f), 0);
+  const discretionary = income + reCF - recurring - investing - goals - debt - sinking;
   const saveRate = (income + Math.max(0, reCF)) ? (investing + goals) / (income + Math.max(0, reCF)) : 0;
   const match = S.investing.reduce((s,x) => s + matchMo(x), 0);
-  return { income, recurring, recurNeed, investing, match, goals, reCF, replaced, discretionary, disposable:discretionary, unassigned:discretionary, saveRate };
+  return { income, recurring, recurNeed, investing, match, goals, debt, sinking, reCF, replaced, discretionary, disposable:discretionary, unassigned:discretionary, saveRate };
 }
 const inMonth = t => t.date.slice(0,7) === monthKey(new Date()) && t.amount < 0 && t.type !== 'Transfer';
 const spentRecurItem = r => -S.transactions.filter(t => inMonth(t) && ((t.category||'').toLowerCase() === r.name.toLowerCase() || (t.category === RECUR && (t.note||'').toLowerCase().startsWith(r.name.toLowerCase())))).reduce((s,t) => s + t.amount, 0);
@@ -486,15 +497,15 @@ function netWorthHistory(months = 12) {
   for (let i = months - 1; i >= 0; i--) {
     const end = new Date(now.getFullYear(), now.getMonth() - i + 1, 0);
     const cut = i === 0 ? todayISO() : isoDate(end);
-    const v = S.accounts.reduce((s,a) => { const b = a.start + S.transactions.filter(t => t.accountId === a.id && t.date <= cut).reduce((x,t)=>x+t.amount,0); return s + (isDebt(a) ? -Math.abs(b) : b); }, 0) + ownedProps().filter(p => !p.purchaseDate || p.purchaseDate <= cut).reduce((s,p) => s + calcProp(p).equity, 0);
+    const v = S.accounts.reduce((s,a) => { const b = a.start + S.transactions.filter(t => t.accountId === a.id && t.date <= cut).reduce((x,t)=>x+t.amount,0); return s + b; }, 0) + ownedProps().filter(p => !p.purchaseDate || p.purchaseDate <= cut).reduce((s,p) => s + calcProp(p).equity, 0);
     out.push({x: MON[end.getMonth()] + (end.getMonth()===0||i===months-1 ? ' ' + String(end.getFullYear()).slice(2) : ''), y: v, label: i === 0 ? 'Today' : fmtMonth(end)});
   }
   return out;
 }
-const unassignedIn = a => balance(a) - S.goals.filter(g => g.accountId === a.id).reduce((s,g) => s + g.saved, 0);
+const unassignedIn = a => balance(a) - S.goals.filter(g => g.accountId === a.id).reduce((s,g) => s + g.saved, 0) - S.sinking.filter(f => f.accountId === a.id).reduce((s,f) => s + num(f.saved), 0);
 
 /* ---------- toast / tooltip ---------- */
-function toast(msg) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 2600); }
+function toast(msg) { document.querySelectorAll('.toast').forEach(x => x.remove()); const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 2600); }
 const tipEl = () => document.getElementById('tip');
 function showTip(html, x, y) { const t = tipEl(); t.innerHTML = html; t.style.display = 'block'; const w = t.offsetWidth, h = t.offsetHeight; let left = x + 14, top = y - h - 10; if (left + w > innerWidth - 8) left = x - w - 14; if (top < 8) top = y + 16; t.style.left = left + 'px'; t.style.top = top + 'px'; }
 function hideTip() { tipEl().style.display = 'none'; }
@@ -511,7 +522,7 @@ function drawChart(el) {
   const c = CHARTS[el.dataset.chart]; if (!c) return;
   const { pts, opts } = c;
   const W = Math.max(260, el.clientWidth), H = opts.h || 240, L = 50, R = 10, T = 10, B = 24;
-  const ys = pts.map(p => p.y); let min = Math.min(0, ...ys), max = Math.max(...ys, 1);
+  const ys = pts.map(p => p.y); let min = Math.min(0, ...ys), max = Math.max(...ys, 1, opts.target && opts.target < Math.max(...ys) * 3 ? opts.target : 0);
   const step = niceStep((max - min) / 4); min = Math.floor(min / step) * step; max = Math.ceil(max / step) * step; if (max <= min) max = min + step;
   const n = pts.length;
   const sx = i => L + (n < 2 ? 0 : i * (W - L - R) / (n - 1));
@@ -520,14 +531,15 @@ function drawChart(el) {
   for (let v = min; v <= max + 1e-6; v += step) g += `<line class="gridl" x1="${L}" x2="${W-R}" y1="${sy(v)}" y2="${sy(v)}"/><text class="axis" x="${L-8}" y="${sy(v)+4}" text-anchor="end">${fmtK(v)}</text>`;
   const maxTicks = Math.max(2, Math.floor((W - L - R) / 70));
   const every = Math.ceil(n / Math.min(opts.xTicks || 12, maxTicks));
-  pts.forEach((p,i) => { if ((i % every === 0 && n - 1 - i >= every / 2) || i === n - 1) g += `<text class="axis" x="${sx(i)}" y="${H-6}" text-anchor="${i===0?'start':i===n-1?'end':'middle'}">${esc(p.x)}</text>`; });
+  pts.forEach((p,i) => { if ((i % every === 0 && n - 1 - i >= every * 0.8) || i === n - 1) g += `<text class="axis" x="${sx(i)}" y="${H-6}" text-anchor="${i===0?'start':i===n-1?'end':'middle'}">${esc(p.x)}</text>`; });
   const line = pts.map((p,i) => `${i?'L':'M'}${sx(i).toFixed(1)},${sy(p.y).toFixed(1)}`).join('');
   const base = sy(Math.max(min, 0));
   const area = line + `L${sx(n-1)},${base}L${sx(0)},${base}Z`;
   const col = opts.color || 'var(--s1)';
   let marks = ''; pts.forEach((p,i) => { if (p.mark) marks += `<circle cx="${sx(i)}" cy="${sy(p.y)}" r="5" fill="${col}" stroke="var(--surface)" stroke-width="2"/>`; });
+  const tgt = opts.target && opts.target <= max ? `<line x1="${L}" x2="${W-R}" y1="${sy(opts.target)}" y2="${sy(opts.target)}" stroke="var(--s5)" stroke-dasharray="5 4" stroke-width="1.5"/><text class="axis" x="${W-R-4}" y="${sy(opts.target)-6}" text-anchor="end" style="fill:var(--text-2);font-weight:600">${esc(opts.targetLabel || '')}</text>` : '';
   const zero = min < 0 ? `<line x1="${L}" x2="${W-R}" y1="${sy(0)}" y2="${sy(0)}" stroke="var(--crit)" stroke-dasharray="4 4"/>` : '';
-  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}${zero}<path d="${area}" fill="${col}" opacity=".10"/><path d="${line}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>${marks}
+  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}${zero}${tgt}<path d="${area}" fill="${col}" opacity=".10"/><path d="${line}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>${marks}
     <line class="xh" x1="0" x2="0" y1="${T}" y2="${H-B}" stroke="var(--text-3)" stroke-width="1" style="display:none"/><circle class="xd" r="5" fill="${col}" stroke="var(--surface)" stroke-width="2" style="display:none"/></svg>`;
   const svg = el.querySelector('svg'), xh = svg.querySelector('.xh'), xd = svg.querySelector('.xd');
   const move = (cx, cy) => {
@@ -616,6 +628,9 @@ function editLine(kind, line) {
     fields.push({k:'matchRate', label:'Employer matches this % of what you put in', type:'number', value:line.matchRate || '', ph:'e.g. 100 or 50'});
     fields.push({k:'matchUpTo', label:'…on up to this % of your salary', type:'number', value:line.matchUpTo || '', ph:'e.g. 4 or 6'});
     fields.push({k:'matchFlat', label:'Plus a flat employer contribution, % of salary', type:'number', value:line.matchFlat || '', ph:'usually 0'});
+    fields.push({k:'matchVest', label:'Employer match vesting', type:'select', value:line.matchVest || 'immediate', options:[{v:'immediate',l:'Vests immediately'},{v:'graded',l:'Graded (a share each year)'},{v:'cliff',l:'Cliff (all at once)'}]});
+    fields.push({k:'matchVestYears', label:'Vesting years', type:'number', value:line.matchVestYears || '', ph:'e.g. 3', hint:'Uses your hire date from Career & equity.'});
+    fields.splice(fields.findIndex(f => f.k === 'external') + 1, 0, {k:'pretax', label:'Pre-tax (traditional) contribution. Leave unchecked for Roth.', type:'check', value:line.pretax});
   }
   openForm({ title: (isNew ? 'Add ' : 'Edit ') + titles[kind], fields,
     onSave: v => { if ('salary' in v) { S.settings.salary = v.salary; delete v.salary; } Object.assign(line, v); if (isNew) S[kind].push(line); save(); },
@@ -704,7 +719,21 @@ function contribute(g) {
     if (g.saved >= g.target) toast(`🎉 ${g.name} is fully funded!`); save();
   }});
 }
+function editDebt(a) {
+  const isNew = !a; a = a || {id:uid(), name:'', type:'debt', start:0, apy:0, minPay:0, debtKind:'card', autoInterest:true, color:S.accounts.length % 8};
+  const txSum = S.transactions.filter(t => t.accountId === a.id).reduce((s,t) => s + t.amount, 0);
+  openForm({ title: isNew ? 'Add debt' : 'Edit ' + a.name, fields:[
+    {k:'name', label:'Name', value:a.name, req:1, ph:'Chase Sapphire, Car loan, Federal loans…'},
+    {k:'debtKind', label:'Kind', type:'select', value:a.debtKind || 'card', options:Object.entries(DEBT_KINDS).map(([v,l]) => ({v,l}))},
+    {k:'owed', label:'Balance owed today', type:'money', value: isNew ? '' : round2(owed(a))},
+    {k:'apr', label:'Interest rate (APR %)', type:'number', value:a.apy ? round2(a.apy * 100 * 100) / 100 : ''},
+    {k:'minPay', label:'Minimum monthly payment', type:'money', value:a.minPay || ''},
+    {k:'autoInterest', label:'Add estimated interest each month so the balance stays realistic', type:'check', value:a.autoInterest},
+  ], onSave: v => { a.name = v.name; a.debtKind = v.debtKind; a.apy = v.apr / 100; a.minPay = v.minPay; if (v.autoInterest && !a.autoInterest) a.lastInterest = monthKey(new Date()); a.autoInterest = v.autoInterest; a.type = 'debt'; a.start = round2(-Math.abs(v.owed) - txSum); if (isNew) { a.lastInterest = monthKey(new Date()); S.accounts.push(a); } save(); },
+    onDelete: isNew ? null : () => { S.transactions = S.transactions.filter(t => t.accountId !== a.id); S.accounts = S.accounts.filter(x => x !== a); save(); } });
+}
 function editAccount(a) {
+  if (a && isDebt(a)) return editDebt(a);
   const isNew = !a; a = a || {id:uid(), name:'', type:'checking', start:0, apy:0, color:S.accounts.length % 8};
   openForm({ title: isNew ? 'Add account' : 'Edit account', fields:[
     {k:'name', label:'Name', value:a.name, req:1},
@@ -714,7 +743,7 @@ function editAccount(a) {
     {k:'maturity', label:'Maturity date (CDs and bonds only)', type:'date', value:a.maturity || ''},
     {k:'autoInterest', label:'Add estimated interest automatically each month', type:'check', value: a.autoInterest ?? ['savings','bond'].includes(a.type)},
   ], note: isNew ? 'Tip: to put money in a 5-year bond or CD, add it here with type "CD / Bond", then use Move money on the Overview to transfer from savings.' : '',
-  onSave: v => { v.apy = v.apy / 100; if (v.autoInterest && !a.autoInterest) a.lastInterest = monthKey(new Date()); Object.assign(a, v); if (isNew) S.accounts.push(a); save(); },
+  onSave: v => { v.apy = v.apy / 100; if (v.type === 'debt') v.start = -Math.abs(v.start); if (v.autoInterest && !a.autoInterest) a.lastInterest = monthKey(new Date()); Object.assign(a, v); if (isNew) S.accounts.push(a); save(); },
      onDelete: isNew ? null : () => { if (S.transactions.some(t => t.accountId === a.id) && !confirm('This account has transactions. They will be deleted too. Continue?')) return; S.transactions = S.transactions.filter(t => t.accountId !== a.id); S.accounts = S.accounts.filter(x => x !== a); save(); } });
 }
 function editTxn(t, preset = {}) {
@@ -750,25 +779,508 @@ function editTxn(t, preset = {}) {
 }
 
 /* ---------- views ---------- */
+/* ---------- taxes (federal tables: IRS tax year 2027) ---------- */
+const TAX = { year:2027,
+  std:{ single:16600, mfj:33200 },
+  brackets:{ single:[[12800,.10],[52025,.12],[109125,.22],[208325,.24],[264550,.32],[661375,.35],[Infinity,.37]],
+             mfj:[[25600,.10],[104050,.12],[218250,.22],[416650,.24],[529100,.32],[793650,.35],[Infinity,.37]] },
+  ssBase:192300, addlMed:{ single:200000, mfj:250000 } };
+function fedTax(taxable, fs) { let t = 0, prev = 0, marg = .10; for (const [top, r] of TAX.brackets[fs]) { if (taxable > prev) { t += (Math.min(taxable, top) - prev) * r; marg = r; } prev = top; } return {t, marg}; }
+function taxEstimate(gross = num(S.settings.salary), scale = 1) {
+  const st = S.settings; const fs = st.filing === 'mfj' ? 'mfj' : 'single';
+  const pre401 = Math.min(gross, S.investing.filter(x => x.pretax).reduce((s,x) => s + num(x.amount), 0) * 12 * scale);
+  const preOther = num(st.pretaxOther) * 12;
+  const {t:fed, marg} = fedTax(Math.max(0, gross - pre401 - preOther - TAX.std[fs]), fs);
+  const ficaW = Math.max(0, gross - preOther);
+  const ss = Math.min(ficaW, TAX.ssBase) * .062, med = ficaW * .0145 + Math.max(0, ficaW - TAX.addlMed[fs]) * .009;
+  const state = Math.max(0, gross - pre401 - preOther) * num(st.stateTax) / 100;
+  const tax = fed + ss + med + state;
+  return {gross, fed, ss, med, fica:ss + med, state, pre401, preOther, tax, net:gross - tax - pre401 - preOther, marg, eff: gross ? tax / gross : 0, margAll: marg + num(st.stateTax)/100 + (ficaW < TAX.ssBase ? .0765 : .0145)};
+}
+
+/* ---------- career, salary over time, match vesting ---------- */
+const careerSteps = () => [...S.career].sort((a,b) => (a.date||'').localeCompare(b.date||''));
+function salaryAt(d) { const ds = isoDate(d); let s = num(S.settings.salary); for (const c of careerSteps()) if (c.date && c.date <= ds && num(c.salary)) s = num(c.salary); return s; }
+function bonusPctAt(d) { const ds = isoDate(d); let b = num(S.settings.bonusPct); for (const c of careerSteps()) if (c.date && c.date <= ds && c.bonusPct !== '' && c.bonusPct != null) b = num(c.bonusPct); return b; }
+function titleAt(d) { const ds = isoDate(d); let t = S.settings.jobTitle || ''; for (const c of careerSteps()) if (c.date && c.date <= ds && c.title) t = c.title; return t; }
+function matchVestedPct(x, d = new Date()) {
+  if (!x.matchVest || x.matchVest === 'immediate') return 1;
+  const hire = parseD(S.settings.hireDate); if (!hire) return 1;
+  const yrs = (d - hire) / (365.25 * 864e5); const n = Math.max(1, num(x.matchVestYears) || 3);
+  return x.matchVest === 'cliff' ? (yrs >= n ? 1 : 0) : Math.max(0, Math.min(1, Math.floor(yrs) / n));
+}
+function matchVestDate(x) { const hire = parseD(S.settings.hireDate); if (!hire || !x.matchVest || x.matchVest === 'immediate') return null; return addMonths(hire, Math.round((num(x.matchVestYears) || 3) * 12)); }
+const matchDeposits = x => S.transactions.filter(t => t.category === 'Employer match' && t.accountId === x.accountId).reduce((s,t) => s + t.amount, 0);
+const unvestedMatch = x => matchDeposits(x) * (1 - matchVestedPct(x));
+function matchMoAt(x, m, d) { const sal = salaryAt(d) / 12; const step = careerSteps().filter(c => c.date && c.date <= isoDate(d) && (num(c.matchRate) || num(c.matchUpTo))).at(-1);
+  const rate = step ? num(step.matchRate) : num(x.matchRate), upTo = step ? num(step.matchUpTo) : num(x.matchUpTo);
+  if (!sal || !(rate || num(x.matchFlat))) return 0; const cap = upTo ? Math.min(m, sal * upTo / 100) : m; return rate / 100 * cap + num(x.matchFlat) / 100 * sal; }
+const salaryScale = d => { const s0 = num(S.settings.salary); return S.settings.growContrib !== false && s0 ? salaryAt(d) / s0 : 1; };
+
+/* ---------- equity compensation ---------- */
+const GRANT_KINDS = { rsu:'RSUs', iso:'Stock options (ISO)', nso:'Stock options (NSO)' };
+const isOption = g => g.kind === 'iso' || g.kind === 'nso';
+function vestSchedule(g) {
+  const total = Math.floor(num(g.shares)); const start = parseD(g.vestStart || g.grantDate); if (!total || !start) return [];
+  const months = Math.max(1, num(g.vestMonths) || 48), cliff = Math.min(months, num(g.cliffMonths)), step = {monthly:1, quarterly:3, semiannual:6, annual:12}[g.freq] || 3;
+  const out = []; let done = 0;
+  const add = m => { const target = m >= months ? total : Math.floor(total * m / months + 1e-9); const sh = target - done; if (sh > 0) { out.push({date:isoDate(addMonths(start, m)), shares:sh}); done = target; } };
+  if (cliff) add(cliff);
+  for (let m = cliff ? cliff + step : step; m < months; m += step) add(m);
+  add(months);
+  return out;
+}
+const yearsFromNow = ds => (parseD(ds) - new Date()) / (365.25 * 864e5);
+const priceAt = (g, ds) => num(g.price) * Math.pow(1 + num(g.growth) / 100, Math.max(0, yearsFromNow(ds)));
+const vestChoice = (g, v) => (g.decisions || {})[v.date] || g.plan || 'sell';
+function vestValue(g, v) {
+  const p = priceAt(g, v.date); const gross = isOption(g) ? Math.max(0, p - num(g.strike)) * v.shares : p * v.shares;
+  const tax = num(g.taxRate ?? 22) / 100; return {price:p, gross, net:gross * (1 - tax), tax:gross * tax};
+}
+function grantStatus(g) {
+  const sch = vestSchedule(g); const today = todayISO();
+  const vested = sch.filter(v => v.date <= today).reduce((s,v) => s + v.shares, 0); const total = Math.floor(num(g.shares));
+  const ex = num(g.exercised); const p = num(g.price);
+  const spread = isOption(g) ? Math.max(0, p - num(g.strike)) : p;
+  return { sch, vested, unvested: total - vested, total, next: sch.find(v => v.date > today), pending: sch.filter(v => v.date <= today && !(g.logged || {})[v.date]),
+    vestedValue: (vested - (isOption(g) ? ex : 0)) * spread, unvestedValue: (total - vested) * spread, exerciseCost: (vested - ex) * num(g.strike) };
+}
+const pendingVests = () => S.grants.filter(g => !isOption(g)).flatMap(g => grantStatus(g).pending.map(v => ({g, v})));
+// Future held RSU vests and their value at a date (for projections)
+function heldVestsValue(atDate, from = todayISO(), only = null) { const ds = isoDate(atDate); let v = 0;
+  S.grants.filter(g => !isOption(g) && (!only || g === only)).forEach(g => vestSchedule(g).forEach(x => { if (x.date > from && x.date <= ds && vestChoice(g, x) === 'hold') v += vestValue(g, x).net * Math.pow(1 + num(g.growth)/100, Math.max(0, (parseD(ds) - parseD(x.date)) / (365.25*864e5))); }));
+  return v; }
+function soldVestsBetween(fromDs, toDs) { let v = 0; S.grants.filter(g => !isOption(g)).forEach(g => vestSchedule(g).forEach(x => { if (x.date > fromDs && x.date <= toDs && vestChoice(g, x) === 'sell') v += vestValue(g, x).net; })); return v; }
+
+/* ---------- debts ---------- */
+const DEBT_KINDS = { card:'Credit card', student:'Student loan', auto:'Auto loan', personal:'Personal loan', medical:'Medical', bnpl:'Buy now, pay later', other:'Other' };
+const owed = a => Math.max(0, -balance(a));
+const debts = () => S.accounts.filter(isDebt);
+const activeDebts = () => debts().filter(a => owed(a) > 0.005);
+const debtOrder = (list, method) => [...list].sort((a,b) => method === 'snowball' ? owed(a) - owed(b) || b.apy - a.apy : b.apy - a.apy || owed(a) - owed(b));
+function simDebts(method = S.settings.debtMethod || 'avalanche', extra = num(S.settings.debtExtra), maxM = 600) {
+  const ds = debtOrder(activeDebts(), method).map(a => ({a, bal:owed(a), r:(a.apy || 0) / 12, min:num(a.minPay), paidOff:null, interest:0}));
+  const series = [ds.reduce((s,d) => s + d.bal, 0)]; let totalInt = 0, m = 0;
+  while (ds.some(d => d.bal > 0.005) && m < maxM) {
+    m++; let pool = extra;
+    ds.forEach(d => { if (d.bal <= 0.005) { pool += d.min; return; } const i = d.bal * d.r; d.bal += i; d.interest += i; totalInt += i; const p = Math.min(d.min, d.bal); d.bal -= p; pool += d.min - p; });
+    for (const d of ds) { if (pool <= 0.005) break; if (d.bal <= 0.005) continue; const p = Math.min(pool, d.bal); d.bal -= p; pool -= p; }
+    ds.forEach(d => { if (d.bal <= 0.005 && d.paidOff == null) { d.bal = 0; d.paidOff = m; } });
+    series.push(ds.reduce((s,d) => s + d.bal, 0));
+  }
+  return {ds, months: ds.some(d => d.bal > 0.005) ? null : m, totalInt, series};
+}
+function debtPayThisMonth() { // minimums plus the extra on the first debt in payoff order
+  const list = debtOrder(activeDebts(), S.settings.debtMethod || 'avalanche'); let extra = num(S.settings.debtExtra);
+  return list.map(a => { let amt = Math.min(num(a.minPay), owed(a)); const room = owed(a) - amt; const e = Math.min(extra, Math.max(0, room)); amt += e; extra -= e; return {a, amt}; }).filter(x => x.amt > 0);
+}
+
+/* ---------- sinking funds ---------- */
+const sinkMonthly = f => { const left = Math.max(0, num(f.amount) - num(f.saved)); if (!f.next) return num(f.amount) / Math.max(1, num(f.every) || 12); return left / Math.max(1, monthsUntil(f.next)); };
+
+/* ---------- life events + whole-life projection ---------- */
+const LIFE_TYPES = { wedding:'💍 Wedding', baby:'👶 Baby / kids', move:'📦 Move', home:'🏡 Buy a home', car:'🚗 Car', education:'🎓 Education', sabbatical:'🌴 Sabbatical / career break', travel:'✈️ Big trip', other:'⭐ Other' };
+function lifeMonthlyAt(d) { // monthly cost (+) and income change (+/-) from life events active at date d
+  const ds = isoDate(d); let cost = 0, inc = 0;
+  S.life.forEach(e => { if (!e.date || ds < e.date) return; const end = num(e.months) ? isoDate(addMonths(parseD(e.date), num(e.months))) : null; if (end && ds >= end) return; cost += num(e.monthly); inc += num(e.incomeChange); });
+  return {cost, inc};
+}
+function lifeProjection(years) {
+  const st = S.settings; const T = totals(); const now = new Date(); const n = Math.round(years * 12);
+  const cashAccts = S.accounts.filter(a => ['checking','savings','bond','cash','other'].includes(a.type));
+  const invAccts = S.accounts.filter(a => ['retirement','investment'].includes(a.type));
+  let cash = cashAccts.reduce((s,a) => s + balance(a), 0);
+  const cashRate = cash > 0 ? cashAccts.reduce((s,a) => s + balance(a) * (a.apy || 0), 0) / cash : 0;
+  const inv = invAccts.map(a => ({a, bal:balance(a), r:(a.apy || st.retReturn) / 12, own:S.investing.filter(x => x.accountId === a.id), m:S.investing.filter(x => x.accountId === a.id).reduce((s,x) => s + num(x.amount), 0)}));
+  const goals = S.goals.filter(g => g.status === 'active').map(g => ({g, saved:g.saved}));
+  const dsim = simDebts(); const debtPay = T.debt; const net0 = taxEstimate(num(st.salary)).net; const keep = (st.raiseSave ?? 50) / 100;
+  const oneoffs = S.incomes.filter(i => i.freq === 'oneoff' && i.date && i.date > todayISO());
+  const out = []; let prevDs = todayISO();
+  for (let k = 0; k <= n; k++) {
+    const d = addMonths(now, k); const ds = isoDate(d);
+    if (k > 0) {
+      cash *= 1 + cashRate / 12;
+      goals.forEach(x => { if (!x.spent && x.saved < x.g.target) { const c = Math.min(num(x.g.monthly), x.g.target - x.saved); x.saved += c; cash += c; } if (x.g.spend && x.g.date && x.g.date > prevDs && x.g.date <= ds) { cash -= x.saved; x.saved = 0; x.spent = true; } });
+      const sc = salaryScale(d);
+      inv.forEach(x => { const own = x.m * sc; const em = x.own.reduce((s,l) => s + matchMoAt(l, num(l.amount) * sc, d), 0); x.bal = x.bal * (1 + x.r) + own + em; });
+      if (num(st.salary) && sc !== 1) cash += Math.max(0, (taxEstimate(salaryAt(d), sc).net - net0) / 12) * keep;
+      if (dsim.months != null && k > dsim.months) cash += debtPay;
+      const L = lifeMonthlyAt(d); cash += L.inc - L.cost;
+      S.life.forEach(e => { if (!e.goalId && e.date > prevDs && e.date <= ds) cash -= num(e.cost); });
+      oneoffs.forEach(i => { if (i.date > prevDs && i.date <= ds) cash += num(i.amount); });
+      cash += soldVestsBetween(prevDs, ds);
+      prevDs = ds;
+    }
+    const debt = dsim.series[Math.min(k, dsim.series.length - 1)] ?? 0;
+    const re = reProps().reduce((s,p) => s + calcProp(p, k / 12).equity, 0);
+    const held = heldVestsValue(d);
+    const invested = inv.reduce((s,x) => s + x.bal, 0);
+    out.push({k, d, cash, invested, held, re, debt, nw: cash + invested + held + re - debt});
+  }
+  return out;
+}
+function fiNumbers() {
+  const st = S.settings; const T = totals();
+  const spendMo = num(st.fiSpend) || (T.recurring + Math.max(0, -T.reCF) + Math.max(0, T.discretionary) + T.sinking);
+  const swr = (num(st.swr) || 4) / 100; return {spendMo, swr, target: spendMo * 12 / swr};
+}
+
+/* ---------- protection ---------- */
+const POLICY_TYPES = { health:'Health', auto:'Auto', renters:'Renters', home:'Homeowners', life:'Life', disability:'Disability', umbrella:'Umbrella', pet:'Pet', other:'Other' };
+const ESTATE_ITEMS = [
+  ['benef401', 'Beneficiaries set on 401(k) and IRAs'], ['benefBank', 'Payable-on-death set on bank accounts'], ['will', 'Will'],
+  ['hcp', 'Healthcare proxy / medical directive'], ['poa', 'Financial power of attorney'], ['life', 'Life insurance decision made (needed once others depend on you)'],
+  ['disab', 'Disability coverage checked (work or private)'], ['contacts', 'Emergency contacts and where documents are kept'], ['digital', 'Password manager emergency access set up'], ['credit', 'Credit reports checked / credit frozen'],
+];
+const protOn = () => !!S.settings.protection;
+const renewalsSoon = (days = 30) => { const end = isoDate(new Date(Date.now() + days*864e5)); return S.policies.filter(p => p.renews && p.renews <= end).sort((a,b) => a.renews.localeCompare(b.renews)); };
+
+/* ---------- editors for new features ---------- */
+function editCareer(c) {
+  const isNew = !c; c = c || {id:uid(), date:'', title:'', salary:'', bonusPct:'', matchRate:'', matchUpTo:'', note:''};
+  openForm({ title: isNew ? 'Add a career step' : 'Edit career step', note:'A future promotion, raise or job change. Projections use the new salary from this date on.', fields:[
+    {k:'title', label:'Role / title', value:c.title, ph:'Senior analyst, Manager…'},
+    {k:'date', label:'Starts', type:'date', value:c.date, req:1},
+    {k:'salary', label:'Annual salary (before tax)', type:'money', value:c.salary},
+    {k:'bonusPct', label:'Target yearly bonus, % of salary (optional)', type:'number', value:c.bonusPct},
+    {k:'matchRate', label:'New 401(k) match: % of your contribution (optional)', type:'number', value:c.matchRate, hint:'Leave blank to keep your current match.'},
+    {k:'matchUpTo', label:'…up to % of salary (optional)', type:'number', value:c.matchUpTo},
+    {k:'note', label:'Notes', type:'textarea', value:c.note},
+  ], onSave: v => { if (!v.date) { toast('Pick a start date'); return false; } Object.assign(c, v); if (isNew) S.career.push(c); save(); },
+     onDelete: isNew ? null : () => { S.career = S.career.filter(x => x !== c); save(); } });
+}
+function editGrant(g) {
+  const isNew = !g; const brk = S.accounts.find(a => a.type === 'investment');
+  g = g || {id:uid(), kind:'rsu', company:'', shares:'', grantDate:todayISO(), vestStart:'', cliffMonths:12, vestMonths:48, freq:'quarterly', price:'', strike:'', expiration:'', taxRate:22, growth:0, plan:'sell', holdAccountId:brk?.id || '', decisions:{}, logged:{}, exercised:0};
+  openForm({ title: isNew ? 'Add equity grant' : 'Edit ' + (g.company || 'grant'), note: isNew ? 'From your offer letter or stock plan portal (Fidelity, Schwab, E*Trade, Carta…).' : '', fields:[
+    {k:'kind', label:'Type', type:'select', value:g.kind, options:Object.entries(GRANT_KINDS).map(([v,l]) => ({v,l}))},
+    {k:'company', label:'Company or ticker', value:g.company, req:1},
+    {k:'shares', label:'Total shares in the grant', type:'number', value:g.shares, req:1},
+    {k:'grantDate', label:'Grant date', type:'date', value:g.grantDate},
+    {k:'vestStart', label:'Vesting start date (if different)', type:'date', value:g.vestStart},
+    {k:'cliffMonths', label:'Cliff (months, 0 for none)', type:'number', value:g.cliffMonths},
+    {k:'vestMonths', label:'Total vesting period (months)', type:'number', value:g.vestMonths, hint:'48 = 4 years. A 1-year cliff then quarterly is the most common setup.'},
+    {k:'freq', label:'Vests every', type:'select', value:g.freq, options:[{v:'monthly',l:'Month'},{v:'quarterly',l:'Quarter'},{v:'semiannual',l:'6 months'},{v:'annual',l:'Year'}]},
+    {k:'price', label:'Current share price', type:'money', value:g.price, hint:'Update this whenever you like. For private companies use the latest 409A or preferred price.'},
+    {k:'strike', label:'Strike price (options only)', type:'money', value:g.strike},
+    {k:'expiration', label:'Expiration date (options only)', type:'date', value:g.expiration},
+    {k:'exercised', label:'Options already exercised (shares)', type:'number', value:g.exercised || ''},
+    {k:'taxRate', label:'Tax withheld at vest / exercise (%)', type:'number', value:g.taxRate ?? 22, hint:'Most companies withhold 22% federal on RSUs. Your real rate may be higher.'},
+    {k:'growth', label:'Expected share price growth (% per year)', type:'number', value:g.growth, hint:'0 keeps today\'s price. Use a conservative number.'},
+    {k:'plan', label:'When RSUs vest, by default I will', type:'select', value:g.plan, options:[{v:'sell',l:'Sell and split the cash (like a bonus)'},{v:'hold',l:'Hold the shares long term'}]},
+    {k:'holdAccountId', label:'Held shares go into account', type:'select', value:g.holdAccountId, options:[{v:'', l:'— none —'}, ...acctOptions()], hint:'Pick a Brokerage account so held shares grow in your projections.'},
+    ...(isNew ? [{k:'pastDone', label:'Shares that vested before today are already in my accounts', type:'check', value:true}] : []),
+  ], onSave: v => { const past = v.pastDone; delete v.pastDone; Object.assign(g, v); g.decisions = g.decisions || {}; g.logged = g.logged || {};
+      if (isNew && past) vestSchedule(g).filter(x => x.date <= todayISO()).forEach(x => g.logged[x.date] = true);
+      if (isNew) S.grants.push(g); save(); },
+    onDelete: isNew ? null : () => { S.grants = S.grants.filter(x => x !== g); save(); } });
+}
+function logVest(g, date) {
+  const v = vestSchedule(g).find(x => x.date === date); if (!v) return; const val = vestValue({...g, growth:0}, v); const choice = vestChoice(g, v);
+  if (choice === 'hold') {
+    openForm({ title:`Log ${g.company} vest (hold)`, note:`${v.shares} shares vested ${fmtDate(date)}. With ${num(g.taxRate ?? 22)}% withheld in shares, you keep about ${Math.floor(v.shares * (1 - num(g.taxRate ?? 22)/100))} shares.`, fields:[
+      {k:'net', label:'Value of shares you kept', type:'money', value:round2(val.net)},
+      {k:'acct', label:'Into account', type:'select', value:g.holdAccountId, options:acctOptions()},
+    ], saveLabel:'Log it', onSave: x => { S.transactions.push({id:uid(), date, accountId:x.acct, type:'Income', category:'RSU vest', note:`${g.company}: ${v.shares} shares vested (held)`, amount:round2(x.net)}); g.logged[date] = true; save(); toast('Vest logged ✓'); } });
+  } else {
+    openForm({ title:`Log ${g.company} vest (sell)`, note:`${v.shares} shares vested ${fmtDate(date)}. Enter what landed after taxes, then choose where it goes, the same way as any one-time income.`, fields:[
+      {k:'net', label:'Cash received after taxes', type:'money', value:round2(val.net)},
+      {k:'acct', label:'Deposited into', type:'select', value:S.accounts.find(a => a.type === 'checking')?.id, options:acctOptions()},
+    ], saveLabel:'Next: split it', onSave: x => { const inc = {id:uid(), name:`${g.company} RSU vest`, amount:round2(x.net), freq:'oneoff', date, accountId:x.acct, alloc:{...(g.alloc || {})}, grantId:g.id}; S.incomes.push(inc); g.logged[date] = true; save(); UI.splitIncome = inc.id; UI.splitAmt = null; UI.splitOverrides = {}; VIEW = 'split'; setTimeout(() => { renderApp(); scrollTo(0,0); }, 0); } });
+  }
+}
+function exerciseForm(g) {
+  const st = grantStatus(g); const avail = st.vested - num(g.exercised);
+  openForm({ title:`Exercise ${g.company} options`, note:`${avail} vested options available at a ${fmt2(g.strike)} strike. Current price ${fmt2(g.price)}.`, fields:[
+    {k:'shares', label:'Shares to exercise', type:'number', value:avail},
+    {k:'mode', label:'What happens', type:'select', value:'sell', options:[{v:'sell',l:'Exercise and sell right away (cashless)'},{v:'hold',l:'Exercise and hold the shares'}]},
+    {k:'from', label:'Pay the exercise cost from (hold only)', type:'select', value:S.accounts.find(a => a.type === 'checking')?.id, options:acctOptions()},
+    {k:'date', label:'Date', type:'date', value:todayISO()},
+  ], saveLabel:'Log exercise', onSave: v => {
+    const sh = Math.min(avail, Math.floor(v.shares)); if (sh <= 0) { toast('Nothing to exercise'); return false; }
+    const spread = Math.max(0, num(g.price) - num(g.strike)) * sh, tax = spread * num(g.taxRate ?? 22) / 100;
+    g.exercised = num(g.exercised) + sh;
+    if (v.mode === 'sell') { const inc = {id:uid(), name:`${g.company} options sold`, amount:round2(spread - tax), freq:'oneoff', date:v.date, accountId:S.accounts.find(a => a.type === 'checking')?.id, alloc:{}}; S.incomes.push(inc); save(); UI.splitIncome = inc.id; UI.splitAmt = null; VIEW = 'split'; setTimeout(() => { renderApp(); scrollTo(0,0); }, 0); }
+    else { const cost = round2(sh * num(g.strike)); const link = uid();
+      S.transactions.push({id:uid(), date:v.date, accountId:v.from, type:'Expense', category:'Option exercise', note:`${g.company}: exercise ${sh} options`, amount:-cost, link});
+      if (g.holdAccountId) S.transactions.push({id:uid(), date:v.date, accountId:g.holdAccountId, type:'Income', category:'Option exercise', note:`${g.company}: ${sh} shares at ${fmt2(g.price)}`, amount:round2(sh * num(g.price)), link});
+      save(); toast(g.kind === 'iso' ? 'Logged. Holding ISOs can trigger AMT, so check with a tax pro.' : 'Logged. The spread is taxed as income.'); }
+  }});
+}
+function editLife(e) {
+  const isNew = !e; e = e || {id:uid(), type:'wedding', name:'', date:'', cost:'', monthly:'', months:'', incomeChange:'', goalId:'', mkGoal:true};
+  const g = S.goals.find(x => x.id === e.goalId);
+  openForm({ title: isNew ? 'Add a life event' : 'Edit life event', note:'Anything that changes your money: a one-time cost, a new monthly cost, or a change in income. It flows into your Life plan projection.', fields:[
+    {k:'type', label:'Kind', type:'select', value:e.type, options:Object.entries(LIFE_TYPES).map(([v,l]) => ({v,l}))},
+    {k:'name', label:'Name', value:e.name, req:1, ph:'Our wedding, First kid, Move to Austin…'},
+    {k:'date', label:'When', type:'date', value:e.date, req:1},
+    {k:'cost', label:'One-time cost', type:'money', value:e.cost, hint:'Venue, down payment, moving truck…'},
+    {k:'mkGoal', label: g ? `Saving for it with the goal "${g.name}" (kept in sync)` : 'Save for the one-time cost with a goal (recommended)', type:'check', value: g ? true : e.mkGoal},
+    {k:'monthly', label:'New monthly cost starting then', type:'money', value:e.monthly, hint:'Childcare, higher rent, car payment. Use a negative number for savings.'},
+    {k:'incomeChange', label:'Monthly income change', type:'money', value:e.incomeChange, hint:'Negative for a sabbatical or going part-time, positive for a partner\'s income.'},
+    {k:'months', label:'For how many months', type:'number', value:e.months, hint:'Leave blank if it continues indefinitely. 216 months = 18 years.'},
+  ], onSave: v => {
+    if (!v.date) { toast('Pick a date'); return false; }
+    const want = v.mkGoal && num(v.cost) > 0; delete v.mkGoal; Object.assign(e, v);
+    let goal = S.goals.find(x => x.id === e.goalId);
+    if (want) {
+      if (!goal) { goal = {id:uid(), name:e.name, target:num(e.cost), saved:0, monthly:0, date:e.date, priority:2, status:'active', accountId:S.accounts.find(a => a.type === 'savings')?.id || S.accounts[0]?.id, spend:true, lifeId:e.id}; S.goals.push(goal); e.goalId = goal.id; goal.monthly = round2(goalRequired(goal)); toast(`Goal "${goal.name}" created at ${fmt(goal.monthly)}/mo`); }
+      else { goal.name = e.name; goal.target = num(e.cost); goal.date = e.date; }
+    } else if (goal) { goal.lifeId = null; e.goalId = ''; }
+    if (isNew) S.life.push(e); save(); },
+    onDelete: isNew ? null : () => { S.life = S.life.filter(x => x !== e); const goal = S.goals.find(x => x.id === e.goalId); if (goal) goal.lifeId = null; save(); } });
+}
+function editSinking(f) {
+  const isNew = !f; f = f || {id:uid(), name:'', amount:'', every:12, next:'', accountId:S.accounts.find(a => a.type === 'savings')?.id || S.accounts[0]?.id, saved:0};
+  openForm({ title: isNew ? 'Add a sinking fund' : 'Edit sinking fund', note:'For costs that don\'t come every month: car repairs, holiday gifts, annual subscriptions, insurance paid yearly. A little goes aside each month so the bill never hurts.', fields:[
+    {k:'name', label:'Name', value:f.name, req:1, list:['Car maintenance','Holiday gifts','Birthdays','Annual subscriptions','Car insurance (yearly)','Vet / pet','Medical & dental','Home repairs','Clothes','Travel','Tech replacement']},
+    {k:'amount', label:'Cost each time', type:'money', value:f.amount, req:1},
+    {k:'every', label:'Happens every (months)', type:'number', value:f.every},
+    {k:'next', label:'Next due (optional)', type:'date', value:f.next, hint:'With a date, the monthly amount is set so it\'s fully funded in time.'},
+    {k:'saved', label:'Already set aside', type:'money', value:f.saved || ''},
+    {k:'accountId', label:'Kept in account', type:'select', value:f.accountId, options:acctOptions()},
+  ], onSave: v => { Object.assign(f, v); if (isNew) S.sinking.push(f); save(); },
+     onDelete: isNew ? null : () => { S.sinking = S.sinking.filter(x => x !== f); save(); } });
+}
+function paySinking(f) {
+  openForm({ title:`Pay from ${f.name}`, fields:[
+    {k:'amount', label:'Amount', type:'money', value:Math.min(num(f.amount), num(f.saved)) || num(f.amount)},
+    {k:'date', label:'Date', type:'date', value:todayISO()},
+  ], saveLabel:'Log payment', onSave: v => {
+    S.transactions.push({id:uid(), date:v.date, accountId:f.accountId, type:'Expense', category:'Sinking: ' + f.name, note:'', amount:-round2(v.amount)});
+    f.saved = Math.max(0, round2(num(f.saved) - v.amount)); if (f.next) f.next = isoDate(addMonths(parseD(f.next), Math.max(1, num(f.every) || 12))); save(); toast('Logged ✓'); } });
+}
+function editPolicy(p) {
+  const isNew = !p; p = p || {id:uid(), type:'renters', provider:'', premium:'', freq:'monthly', renews:'', coverage:'', deductible:'', beneficiary:'', note:'', recurId:''};
+  openForm({ title: isNew ? 'Add a policy' : 'Edit policy', fields:[
+    {k:'type', label:'Type', type:'select', value:p.type, options:Object.entries(POLICY_TYPES).map(([v,l]) => ({v,l}))},
+    {k:'provider', label:'Provider', value:p.provider, req:1},
+    {k:'premium', label:'Premium', type:'money', value:p.premium},
+    {k:'freq', label:'Paid', type:'select', value:p.freq, options:[{v:'monthly',l:'Monthly'},{v:'quarterly',l:'Quarterly'},{v:'semiannual',l:'Every 6 months'},{v:'annual',l:'Yearly'},{v:'payroll',l:'Through payroll'}]},
+    {k:'renews', label:'Renews / review by', type:'date', value:p.renews},
+    {k:'coverage', label:'Coverage amount', type:'money', value:p.coverage},
+    {k:'deductible', label:'Deductible', type:'money', value:p.deductible},
+    {k:'beneficiary', label:'Beneficiary (life policies)', value:p.beneficiary},
+    {k:'note', label:'Policy # / notes', type:'textarea', value:p.note},
+    ...(!p.recurId ? [{k:'addRecur', label:'Also track the premium as a recurring expense', type:'check', value:isNew && p.freq !== 'payroll'}] : []),
+  ], onSave: v => { const add = v.addRecur; delete v.addRecur; Object.assign(p, v);
+      if (add && num(p.premium) && p.freq !== 'payroll') { const f = p.freq === 'semiannual' ? 'quarterly' : p.freq; const r = {id:uid(), name:`${POLICY_TYPES[p.type]} insurance`, amount: p.freq === 'semiannual' ? num(p.premium) / 2 : num(p.premium), freq:f, next:'', accountId:S.accounts.find(a => a.type === 'checking')?.id, kind:'need', auto:false}; S.recurring.push(r); p.recurId = r.id; }
+      if (isNew) S.policies.push(p); save(); },
+    onDelete: isNew ? null : () => { S.policies = S.policies.filter(x => x !== p); save(); } });
+}
+
+/* ---------- views ---------- */
+function kpi(label, value, foot = '', cls = '') { return `<div class="card kpi"><div class="label">${label}</div><div class="value num ${cls}">${value}</div>${foot ? `<div class="foot">${foot}</div>` : ''}</div>`; }
+function viewCareer() {
+  const st = S.settings; const tx = taxEstimate(); const T = totals(); const now = new Date();
+  const steps = careerSteps(); const sal = num(st.salary);
+  const regPay = S.incomes.filter(i => i.freq !== 'oneoff' && i.active !== false).reduce((s,i) => s + incomeMonthly(i), 0);
+  const grants = S.grants; const gs = grants.map(g => ({g, s:grantStatus(g)}));
+  const eqVested = gs.reduce((s,x) => s + x.s.vestedValue, 0), eqUnvested = gs.reduce((s,x) => s + x.s.unvestedValue, 0);
+  const next12 = isoDate(addMonths(now, 12));
+  const vest12 = grants.flatMap(g => vestSchedule(g).filter(v => v.date > todayISO() && v.date <= next12).map(v => ({g, v, val:vestValue(g, v)})));
+  const pend = pendingVests();
+  const matchLines = S.investing.filter(x => num(x.matchRate) || num(x.matchFlat));
+  // salary path chart: yearly for 10 years
+  const pts = []; for (let y = 0; y <= 10; y++) { const d = addMonths(now, y * 12); const s = salaryAt(d); const eq = soldVestsBetween(isoDate(addMonths(d, -12)), isoDate(d)) + heldVestsValue(d, isoDate(addMonths(d, -12))); pts.push({x: y ? "'" + String(d.getFullYear()).slice(2) : 'Now', y: s + s * bonusPctAt(d) / 100 + (y ? eq : 0), label: `${d.getFullYear()}${titleAt(d) ? ' · ' + titleAt(d) : ''}`, extra:[['Salary', fmt(s)], ['Bonus target', fmt(s * bonusPctAt(d) / 100)], ['Equity vesting (12 mo)', fmt(y ? eq : 0)]], mark: steps.some(c => c.date && c.date > isoDate(addMonths(d, -12)) && c.date <= isoDate(d)) && y > 0}); }
+  const grantCard = ({g, s}) => {
+    const opt = isOption(g); const upcoming = s.sch.filter(v => v.date > todayISO()).slice(0, 6);
+    const expSoon = opt && g.expiration && monthsUntil(g.expiration) <= 6 && s.vested - num(g.exercised) > 0;
+    return `<div class="card">
+      <div class="card-head"><div><h2>${esc(g.company)} <span class="chip">${GRANT_KINDS[g.kind].split(' (')[0]}${opt ? ' · ' + g.kind.toUpperCase() : ''}</span></h2><p class="hint">${s.total.toLocaleString()} shares · granted ${fmtDate(g.grantDate)}${num(g.cliffMonths) ? ` · ${g.cliffMonths}-month cliff` : ''} · vests ${({monthly:'monthly',quarterly:'quarterly',semiannual:'every 6 months',annual:'yearly'})[g.freq]} over ${Math.round(num(g.vestMonths)/12*10)/10} yrs</p></div><button class="btn sm" data-act="editgrant" data-id="${g.id}">${ic('edit')}Edit</button></div>
+      <div class="prop-metrics" style="margin-bottom:10px">
+        <div>Vested<b class="num">${s.vested.toLocaleString()} sh</b></div><div>${opt ? 'Vested spread' : 'Vested value'}<b class="num">${fmtK(s.vestedValue)}</b></div>
+        <div>Unvested<b class="num">${fmtK(s.unvestedValue)}</b></div><div>Next vest<b class="num">${s.next ? fmtDate(s.next.date).replace(/, \d{4}/, '') : 'Done'}</b></div>
+      </div>
+      ${progress(s.total ? s.vested / s.total : 0, 'var(--s5)')}
+      <div class="row between small muted" style="margin-top:4px"><span>${pct(s.total ? s.vested / s.total : 0)} vested · price ${fmt2(g.price)}${opt ? ` · strike ${fmt2(g.strike)}` : ''}${num(g.growth) ? ` · +${g.growth}%/yr assumed` : ''}</span><span>${s.sch.length ? 'fully vested ' + fmtMonth(parseD(s.sch.at(-1).date)) : ''}</span></div>
+      ${expSoon ? `<p class="small"><span class="chip crit">${ic('alert')}Expires ${fmtDate(g.expiration)}</span> Vested options are lost if not exercised.</p>` : ''}
+      ${opt ? `<div class="flow" style="margin-top:10px"><div class="fr"><span class="k">Cost to exercise vested options</span><span class="num">${fmt(s.exerciseCost)}</span></div><div class="fr"><span class="k">Exercised so far</span><span class="num">${num(g.exercised).toLocaleString()} sh</span></div>${g.expiration ? `<div class="fr"><span class="k">Expires</span><span>${fmtDate(g.expiration)}</span></div>` : ''}</div><div class="row" style="margin-top:10px"><button class="btn sm primary" data-act="exercise" data-id="${g.id}">Log an exercise</button></div>`
+      : upcoming.length ? `<div class="scroll-x" style="margin-top:10px"><table class="tbl"><thead><tr><th>Vest date</th><th class="r">Shares</th><th class="r hide-sm">Before tax</th><th class="r">After tax</th><th class="r">Plan</th></tr></thead><tbody>
+        ${upcoming.map(v => { const val = vestValue(g, v); const ch = vestChoice(g, v); return `<tr><td>${fmtDate(v.date)}</td><td class="r num">${v.shares}</td><td class="r num hide-sm">${fmt(val.gross)}</td><td class="r num"><b>${fmt(val.net)}</b></td><td class="r"><button class="chip ${ch === 'hold' ? 'info' : ''}" style="border:0;cursor:pointer" data-act="vestChoice" data-id="${g.id}" data-date="${v.date}" title="Tap to switch">${ch === 'hold' ? 'Hold' : 'Sell'}</button></td></tr>`; }).join('')}
+      </tbody></table></div><p class="small muted">Tap Sell / Hold to plan each vest. Held shares grow in your long-term projections${g.holdAccountId ? ' inside ' + esc(acctName(g.holdAccountId)) : ''}. Sold vests become one-time income you split like a bonus.</p>` : ''}
+    </div>`; };
+  return header('Career & equity', 'Salary, raises, employer match, RSUs and stock options', `<button class="btn" data-act="addcareer">${ic('plus')}Career step</button><button class="btn primary" data-act="addgrant">${ic('plus')}Equity grant</button>`) + `
+  ${pend.length ? `<div class="card" style="margin-bottom:16px;border-color:var(--s5)"><h2>Vests ready to log</h2><p class="hint">These vested since you last checked. Log each one so your balances stay right.</p><div class="list">${pend.map(({g, v}) => `<div class="li"><div class="grow"><div class="t">${esc(g.company)} · ${v.shares} shares</div><div class="s">${fmtDate(v.date)} · plan: ${vestChoice(g, v) === 'hold' ? 'hold' : 'sell and split'}</div></div><button class="btn sm primary" data-act="logvest" data-id="${g.id}" data-date="${v.date}">Log it</button><button class="btn sm ghost" data-act="skipvest" data-id="${g.id}" data-date="${v.date}">Already counted</button></div>`).join('')}</div></div>` : ''}
+  <div class="grid g4">
+    ${kpi('Salary', sal ? fmt(sal) : '—', st.jobTitle ? esc(st.jobTitle) : '<a href="#" data-act="editjob">Add your role</a>')}
+    ${kpi('Take-home / mo (est.)', sal ? fmt(tx.net / 12) : '—', sal ? `${pct(tx.eff, 1)} effective tax` : 'add your salary')}
+    ${kpi('Equity vested', fmtK(eqVested), `${fmtK(eqUnvested)} still unvested`)}
+    ${kpi('Vesting next 12 mo', fmt(vest12.reduce((s,x) => s + x.val.net, 0)), 'after tax withholding')}
+  </div>
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card"><div class="card-head"><div><h2>Career timeline</h2><p class="hint">Today plus planned promotions or job changes. Projections use each new salary from its start date.</p></div><button class="btn sm" data-act="addcareer">${ic('plus')}Add</button></div>
+      <div class="list">
+        <div class="li" style="cursor:pointer" data-act="editjob"><span class="dot" style="background:var(--s1)"></span><div class="grow"><div class="t">${esc(st.jobTitle || 'Current role')} <span class="chip good">now</span></div><div class="s">${st.hireDate ? 'since ' + fmtDate(st.hireDate) + ' · ' : ''}${num(st.bonusPct) ? st.bonusPct + '% bonus target' : 'tap to edit'}</div></div><div class="amt num">${sal ? fmt(sal) : '—'}</div></div>
+        ${steps.map(c => `<div class="li" style="cursor:pointer" data-act="editcareer" data-id="${c.id}"><span class="dot" style="background:var(--s5)"></span><div class="grow"><div class="t">${esc(c.title || 'Raise')}</div><div class="s">${fmtDate(c.date)}${num(c.salary) && sal ? ` · ${num(c.salary) >= sal ? '+' : ''}${pct((num(c.salary) - sal) / sal)} vs today` : ''}${num(c.bonusPct) ? ' · ' + c.bonusPct + '% bonus' : ''}${num(c.matchRate) ? ' · new match' : ''}</div></div><div class="amt num">${num(c.salary) ? fmt(c.salary) : '—'}</div></div>`).join('')}
+      </div>
+      ${steps.length ? `<p class="small muted" style="margin:10px 0 0">Retirement contributions ${st.growContrib !== false ? 'grow with your salary' : 'stay at today\'s amounts'} and ${st.raiseSave ?? 50}% of each raise (after tax) is saved in your Life plan. <a href="#" data-act="careerPrefs">Change</a></p>` : ''}
+    </div>
+    <div class="card"><h2>Total pay outlook</h2><p class="hint">Salary + target bonus + equity vesting each year. Dots mark a career step.</p>${lineChart('pay', pts, {name:'Total pay', aria:'Total yearly pay over 10 years', color:'var(--s5)'})}</div>
+  </div>
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card"><div class="card-head"><div><h2>Take-home estimate</h2><p class="hint">${TAX.year} federal brackets, Social Security and Medicare, plus your state rate. A planning estimate, not tax advice.</p></div></div>
+      <div class="grid g3" style="gap:0 12px">
+        <div class="field"><label>Filing status</label><select class="inp" data-set="filing"><option value="single" ${st.filing !== 'mfj' ? 'selected' : ''}>Single</option><option value="mfj" ${st.filing === 'mfj' ? 'selected' : ''}>Married, jointly</option></select></div>
+        <div class="field"><label>State income tax %</label><input class="inp num" inputmode="decimal" data-set="stateTax" data-num="1" value="${st.stateTax || ''}" placeholder="0 for TX, FL…"></div>
+        <div class="field"><label>Other pre-tax $/mo</label><input class="inp num" inputmode="decimal" data-set="pretaxOther" data-num="1" value="${st.pretaxOther || ''}" placeholder="health, HSA"></div>
+      </div>
+      ${sal ? `<div class="flow">
+        <div class="fr"><span class="k">Salary</span><span class="num">${fmt(tx.gross)}/yr</span></div>
+        ${tx.pre401 ? `<div class="fr"><span class="k">Pre-tax 401(k)</span><span class="num">−${fmt(tx.pre401)}</span></div>` : ''}
+        ${tx.preOther ? `<div class="fr"><span class="k">Other pre-tax (health, HSA)</span><span class="num">−${fmt(tx.preOther)}</span></div>` : ''}
+        <div class="fr"><span class="k">Federal income tax</span><span class="num">−${fmt(tx.fed)}</span></div>
+        <div class="fr"><span class="k">Social Security + Medicare</span><span class="num">−${fmt(tx.fica)}</span></div>
+        <div class="fr"><span class="k">State</span><span class="num">−${fmt(tx.state)}</span></div>
+        <div class="fr total"><span class="k" style="color:var(--text)">Take-home</span><span class="num">${fmt(tx.net)}/yr · ${fmt(tx.net / 12)}/mo</span></div>
+      </div>
+      <p class="small muted" style="margin:10px 0 0">Marginal rate about ${pct(tx.margAll)}: a $1,000 raise is roughly ${fmt(1000 * (1 - tx.margAll))} more take-home. ${regPay ? `Your Budget counts ${fmt(regPay)}/mo of regular pay${Math.abs(regPay - tx.net / 12) > 150 ? ', so the difference is likely Roth 401(k), benefits or other deductions' : ', which lines up'}.` : ''}</p>
+      <p class="small muted" style="margin:6px 0 0">Mark a 401(k) as pre-tax in Budget → Investing if it's traditional rather than Roth.</p>` : `<p class="small muted">Add your salary in the Current role above to see an estimate.</p>`}
+    </div>
+    <div class="card"><h2>Employer 401(k) match</h2><p class="hint">Set the formula on your 401(k) in Budget → Investing.</p>
+      ${matchLines.length ? matchLines.map(x => { const vp = matchVestedPct(x), vd = matchVestDate(x); return `<div class="flow">
+        <div class="fr"><span class="k">${esc(x.name)} match</span><span class="num up">+${fmt(matchMo(x))}/mo · ${fmt(matchMo(x) * 12)}/yr</span></div>
+        <div class="fr"><span class="k">Formula</span><span>${num(x.matchRate)}% up to ${num(x.matchUpTo)}% of salary${num(x.matchFlat) ? ` + ${x.matchFlat}% flat` : ''}</span></div>
+        <div class="fr"><span class="k">Vesting</span><span>${!x.matchVest || x.matchVest === 'immediate' ? 'Immediate' : `${x.matchVest === 'cliff' ? 'Cliff' : 'Graded'} over ${num(x.matchVestYears) || 3} yrs · ${pct(vp)} vested`}</span></div>
+        ${vp < 1 ? `<div class="fr"><span class="k">Unvested match so far</span><span class="num">${fmt(unvestedMatch(x))}${vd ? ' · fully vested ' + fmtMonth(vd) : ''}</span></div>` : ''}
+      </div>`; }).join('') : `<p class="small muted">No match set up yet. <a href="#" data-act="editline" data-kind="investing" data-id="${S.investing.find(x => /401|403|457/i.test(x.name))?.id || ''}">Add it to your 401(k)</a>.</p>`}
+      ${matchLines.some(x => x.matchVest && x.matchVest !== 'immediate') && !st.hireDate ? '<p class="small"><span class="chip warn">Add your hire date</span> under Current role so vesting can be calculated.</p>' : ''}
+    </div>
+  </div>
+  <div class="grid g2" style="margin-top:16px">${gs.map(grantCard).join('') || `<div class="card empty span2">No equity yet. Add RSUs or stock options with + Equity grant to see your vesting schedule.</div>`}</div>`;
+}
+function viewDebts() {
+  const method = S.settings.debtMethod || 'avalanche'; const extra = num(S.settings.debtExtra);
+  const list = debtOrder(debts(), 'avalanche'); const act = activeDebts();
+  const total = act.reduce((s,a) => s + owed(a), 0); const mins = act.reduce((s,a) => s + num(a.minPay), 0);
+  const wApr = total ? act.reduce((s,a) => s + owed(a) * (a.apy || 0), 0) / total : 0;
+  const plan = simDebts(method, extra), av = simDebts('avalanche', extra), sb = simDebts('snowball', extra), mn = simDebts(method, 0);
+  const byId = new Map(plan.ds.map(d => [d.a.id, d]));
+  const when = m => m == null ? 'Never at this rate' : m === 0 ? 'Paid off' : fmtMonth(addMonths(new Date(), m));
+  const pts = plan.series.filter((_, i) => i % Math.max(1, Math.ceil(plan.series.length / 60)) === 0 || i === plan.series.length - 1).map((y, i, arr) => { const m = Math.round(i * (plan.series.length - 1) / Math.max(1, arr.length - 1)); const d = addMonths(new Date(), m); return {x: m === 0 ? 'Now' : MON[d.getMonth()] + " '" + String(d.getFullYear()).slice(2), y, label: fmtMonth(d)}; });
+  return header('Debts', 'Every balance, sorted by interest rate, with a payoff plan', `<button class="btn primary" data-act="adddebt">${ic('plus')}Add debt</button>`) + `
+  <div class="grid g4">
+    ${kpi('Total owed', fmt(total), `${act.length} debt${act.length === 1 ? '' : 's'}`, total ? 'down' : '')}
+    ${kpi('Average interest', pct(wApr, 1), 'weighted by balance')}
+    ${kpi('Paying each month', fmt(mins + (act.length ? extra : 0)), `${fmt(mins)} minimums + ${fmt(act.length ? extra : 0)} extra`)}
+    ${kpi('Debt-free', act.length ? when(plan.months) : '🎉 Now', act.length ? `${fmt(plan.totalInt)} total interest` : 'no balances')}
+  </div>
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card span2"><div class="card-head"><div><h2>Your debts, highest interest first</h2><p class="hint">Tap one to edit its balance, rate or minimum. Payments you log or split into a debt account lower its balance.</p></div><button class="btn sm" data-act="adddebt">${ic('plus')}Add</button></div>
+      <div class="scroll-x"><table class="tbl"><thead><tr><th>Debt</th><th class="r">APR</th><th class="r">Balance</th><th class="r hide-sm">Minimum</th><th class="r hide-sm">This month</th><th class="r">Paid off</th></tr></thead><tbody>
+        ${list.map(a => { const d = byId.get(a.id); const pay = debtPayThisMonth().find(x => x.a.id === a.id); return `<tr style="cursor:pointer" data-act="editacct" data-id="${a.id}"><td><b>${esc(a.name)}</b><div class="small muted">${DEBT_KINDS[a.debtKind] || 'Debt'}${num(a.apy) >= .15 ? ' · <span class="down">high interest</span>' : ''}</div></td><td class="r num">${((a.apy||0)*100).toFixed(2)}%</td><td class="r num">${fmt2(owed(a))}</td><td class="r num hide-sm">${fmt(a.minPay)}</td><td class="r num hide-sm">${pay ? fmt(pay.amt) : '—'}</td><td class="r">${owed(a) <= 0.005 ? '<span class="chip good">Paid</span>' : d ? when(d.paidOff) : '—'}</td></tr>`; }).join('') || '<tr><td colspan="6" class="empty small">No debts. Add credit cards, student loans or car loans to plan the payoff.</td></tr>'}
+      </tbody></table></div></div>
+  </div>
+  ${act.length ? `<div class="grid g2" style="margin-top:16px">
+    <div class="card"><h2>Payoff plan</h2><p class="hint">Extra money beyond minimums goes to one debt at a time. When it's paid off, its payment rolls to the next.</p>
+      <div class="grid g2" style="gap:0 12px">
+        <div class="field"><label>Method</label><select class="inp" data-set="debtMethod"><option value="avalanche" ${method === 'avalanche' ? 'selected' : ''}>Avalanche: highest rate first</option><option value="snowball" ${method === 'snowball' ? 'selected' : ''}>Snowball: smallest balance first</option></select></div>
+        <div class="field"><label>Extra each month</label><input class="inp num" inputmode="decimal" data-set="debtExtra" data-num="1" value="${extra || ''}" placeholder="0"></div>
+      </div>
+      <div class="scroll-x"><table class="tbl"><thead><tr><th>Strategy</th><th class="r">Debt-free</th><th class="r">Interest</th></tr></thead><tbody>
+        <tr ${method === 'avalanche' ? 'style="font-weight:650"' : ''}><td>Avalanche</td><td class="r">${when(av.months)}</td><td class="r num">${fmt(av.totalInt)}</td></tr>
+        <tr ${method === 'snowball' ? 'style="font-weight:650"' : ''}><td>Snowball</td><td class="r">${when(sb.months)}</td><td class="r num">${fmt(sb.totalInt)}</td></tr>
+        <tr><td>Minimums only</td><td class="r">${when(mn.months)}</td><td class="r num">${fmt(mn.totalInt)}</td></tr>
+      </tbody></table></div>
+      <p class="small muted">${extra && mn.totalInt > plan.totalInt ? `Your extra ${fmt(extra)}/mo saves about <b>${fmt(mn.totalInt - plan.totalInt)}</b> in interest.` : 'Add an extra monthly amount to see how much interest it saves.'} The minimums and extra are part of your Budget and paycheck split.</p></div>
+    <div class="card"><h2>Balance over time</h2><p class="hint">Total owed under your plan</p>${lineChart('debt', pts, {name:'Owed', aria:'Total debt over time', color:'var(--crit)'})}</div>
+  </div>` : ''}`;
+}
+function viewLife() {
+  const st = S.settings; const age = num(st.age); const yrs = Math.max(5, Math.min(50, UI.lifeYears || Math.ceil(num(st.retireAge) - age) || 30));
+  const proj = lifeProjection(yrs); const fi = fiNumbers();
+  const inv = p => p.invested + p.held + p.cash;
+  const fiHit = proj.find(p => inv(p) >= fi.target);
+  const nw = netWorth();
+  const MS = [10e3, 25e3, 50e3, 100e3, 250e3, 500e3, 1e6, 2e6, 5e6, 10e6];
+  const ms = MS.map(v => ({v, done: nw >= v, at: nw >= v ? null : proj.find(p => p.nw >= v)})).filter((m, i, arr) => !m.done || !arr[i + 1]?.done);
+  const pts = proj.filter(p => p.k % 12 === 0).map(p => ({x: String(Math.floor(age + p.k / 12)), y: p.nw, label: `Age ${Math.round((age + p.k/12)*10)/10} · ${p.d.getFullYear()}`, extra:[['Cash & savings', fmt(p.cash)], ['Retirement & brokerage', fmt(p.invested)], ...(p.held ? [['Held company stock', fmt(p.held)]] : []), ...(p.re ? [['Real estate equity', fmt(p.re)]] : []), ...(p.debt ? [['Debt', '−' + fmt(p.debt)]] : [])], mark: S.life.some(e => e.date && e.date.slice(0,4) === String(p.d.getFullYear())) || careerSteps().some(c => c.date && c.date.slice(0,4) === String(p.d.getFullYear()))}));
+  // timeline
+  const today = todayISO(); const horizon = isoDate(addMonths(new Date(), yrs * 12)); const ev = [];
+  S.life.forEach(e => e.date && ev.push({d:e.date, icon:(LIFE_TYPES[e.type] || '⭐').split(' ')[0], t:e.name, s:[num(e.cost) ? fmt(e.cost) + ' one-time' : '', num(e.monthly) ? fmt(e.monthly) + '/mo' + (num(e.months) ? ' for ' + e.months + ' mo' : '') : '', num(e.incomeChange) ? (num(e.incomeChange) > 0 ? '+' : '') + fmt(e.incomeChange) + '/mo income' : '', e.goalId ? 'saving via goal' : ''].filter(Boolean).join(' · '), act:'editlife', id:e.id}));
+  S.goals.filter(g => g.date && g.status === 'active' && !g.lifeId).forEach(g => ev.push({d:g.date, icon:'🎯', t:g.name, s:`goal · ${fmt(g.target)}${g.spend ? ' spent' : ''} · ${goalStatus(g).l.toLowerCase()}`, act:'editgoal', id:g.id}));
+  careerSteps().forEach(c => ev.push({d:c.date, icon:'💼', t:c.title || 'Raise', s:num(c.salary) ? fmt(c.salary) + ' salary' : '', act:'editcareer', id:c.id}));
+  S.grants.forEach(g => { const sch = vestSchedule(g).filter(v => v.date > today); const yrsMap = {}; sch.forEach(v => { const y = v.date.slice(0,4); (yrsMap[y] = yrsMap[y] || []).push(v); }); Object.entries(yrsMap).forEach(([y, vs]) => ev.push({d:vs[0].date, icon:'📈', t:`${g.company} vests in ${y}`, s:`${vs.length} vest${vs.length > 1 ? 's' : ''} · ${vs.reduce((s,v) => s + v.shares, 0)} shares · ~${fmt(vs.reduce((s,v) => s + vestValue(g, v).net, 0))} after tax`, act:'nav', v:'career'})); });
+  simDebts().ds.forEach(d => d.paidOff != null && ev.push({d:isoDate(addMonths(new Date(), d.paidOff)), icon:'✅', t:`${d.a.name} paid off`, s:'debt', act:'nav', v:'debts'}));
+  S.accounts.filter(a => a.type === 'bond' && a.maturity).forEach(a => ev.push({d:a.maturity, icon:'🏦', t:`${a.name} matures`, s:'~' + fmt(maturityValue(a)), act:'editacct', id:a.id}));
+  ms.filter(m => m.at).forEach(m => ev.push({d:isoDate(m.at.d), icon:'🏁', t:`Net worth passes ${fmtK(m.v)}`, s:'projected milestone'}));
+  if (fiHit) ev.push({d:isoDate(fiHit.d), icon:'🌅', t:'Financial independence', s:`investments cover ${fmt(fi.spendMo)}/mo of spending`});
+  const evs = ev.filter(x => !x.skip && x.d >= today && x.d <= horizon).sort((a,b) => a.d.localeCompare(b.d));
+  const byYear = {}; evs.forEach(x => (byYear[x.d.slice(0,4)] = byYear[x.d.slice(0,4)] || []).push(x));
+  const fiAge = fiHit ? Math.round((age + fiHit.k / 12) * 10) / 10 : null;
+  return header('Life plan', 'Your whole financial life on one timeline: goals, life events, career, debt and investments', `<button class="btn primary" data-act="addlife">${ic('plus')}Life event</button>`) + `
+  <div class="grid g4">
+    ${kpi('Net worth today', fmt(nw))}
+    ${kpi(`Net worth at ${Math.round(age + yrs)}`, fmtK(proj.at(-1).nw), 'includes every plan below', 'up')}
+    ${kpi('Financial independence', fiHit ? fmtMonth(fiHit.d) : 'Beyond ' + (new Date().getFullYear() + yrs), fiHit ? `age ${fiAge} · ${fmtK(fi.target)} needed` : `${fmtK(fi.target)} needed`)}
+    ${kpi('Next milestone', ms.find(m => !m.done) ? fmtK(ms.find(m => !m.done).v) : '—', ms.find(m => !m.done)?.at ? 'about ' + fmtMonth(ms.find(m => !m.done).at.d) : '')}
+  </div>
+  <div class="card" style="margin-top:16px"><div class="card-head"><div><h2>Net worth projection</h2><p class="hint">Savings goals, investing with raises and match, RSU vests, debt payoff${reOn() ? ', real estate' : ''} and life events together. Dots mark years with a life event or career step. When a goal is reached, its monthly amount is treated as spending until you set a new goal.</p></div>
+    <select class="inp inline" data-act="lifeYears">${[10,20,30,40].concat(Math.ceil(num(st.retireAge) - age)).filter((v,i,a) => v > 0 && a.indexOf(v) === i).sort((a,b) => a - b).map(v => `<option value="${v}" ${v === yrs ? 'selected' : ''}>${v} yrs${v === Math.ceil(num(st.retireAge) - age) ? ' (retirement)' : ''}</option>`).join('')}</select></div>
+    ${lineChart('life', pts, {name:'Net worth', aria:'Projected net worth by age', color:'var(--s1)', h:260, target: fi.target, targetLabel:'FI ' + fmtK(fi.target)})}
+  </div>
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card"><div class="card-head"><div><h2>Timeline</h2><p class="hint">Everything coming up. Tap an item to edit it.</p></div><button class="btn sm" data-act="addlife">${ic('plus')}Life event</button></div>
+      ${Object.entries(byYear).map(([y, xs]) => `<div class="tl-year">${y}</div>${xs.map(x => `<div class="li tl" ${x.act ? `style="cursor:pointer" data-act="${x.act}" ${x.id ? `data-id="${x.id}"` : ''} ${x.v ? `data-v="${x.v}"` : ''}` : ''}><span class="tl-ic">${x.icon}</span><div class="grow"><div class="t">${esc(x.t)}</div><div class="s">${fmtDate(x.d)}${x.s ? ' · ' + x.s : ''}</div></div></div>`).join('')}`).join('') || '<div class="empty small">Add goals with dates, life events or career steps to build your timeline.</div>'}
+    </div>
+    <div>
+      <div class="card"><h2>Financial independence</h2><p class="hint">When your investments could cover your spending at a ${fi.swr * 100}% yearly withdrawal.</p>
+        <div class="grid g2" style="gap:0 12px">
+          <div class="field"><label>Monthly spending in retirement</label><input class="inp num" inputmode="decimal" data-set="fiSpend" data-num="1" value="${st.fiSpend || ''}" placeholder="${Math.round(fi.spendMo)} (today's)"></div>
+          <div class="field"><label>Withdrawal rate %</label><input class="inp num" inputmode="decimal" data-set="swr" data-num="1" value="${st.swr || 4}"></div>
+        </div>
+        <div class="flow"><div class="fr"><span class="k">FI number</span><span class="num"><b>${fmt(fi.target)}</b></span></div><div class="fr"><span class="k">Invested + savings today</span><span class="num">${fmt(inv(proj[0]))}</span></div><div class="fr"><span class="k">Progress</span><span class="num">${pct(inv(proj[0]) / fi.target, 1)}</span></div><div class="fr"><span class="k">Projected FI date</span><span>${fiHit ? `${fmtMonth(fiHit.d)} (age ${fiAge})` : 'Not within ' + yrs + ' years'}</span></div></div>
+        ${progress(inv(proj[0]) / fi.target, 'var(--s1)', true)}
+        <p class="small muted" style="margin:10px 0 0">Counts cash, retirement, brokerage and held company stock. Home equity isn't counted since you live in it. In today's dollars; returns aren't guaranteed.</p></div>
+      <div class="card" style="margin-top:16px"><h2>Net worth milestones</h2><p class="hint">Reached and projected</p>
+        <div class="list">${ms.map(m => `<div class="li"><span class="tl-ic">${m.done ? '✅' : '🏁'}</span><div class="grow"><div class="t num">${fmtK(m.v)}</div><div class="s">${m.done ? 'Reached' : m.at ? 'Projected ' + fmtMonth(m.at.d) + ` · age ${Math.floor(age + m.at.k / 12)}` : 'Beyond this projection'}</div></div></div>`).join('')}</div></div>
+      <div class="card" style="margin-top:16px"><div class="card-head"><div><h2>Life events</h2><p class="hint">Wedding, kids, a move, a sabbatical… One-time costs can be saved for with a linked goal, so your Goals page keeps working as it does today.</p></div><button class="btn sm" data-act="addlife">${ic('plus')}Add</button></div>
+        <div class="list">${[...S.life].sort((a,b) => (a.date||'').localeCompare(b.date||'')).map(e => { const g = S.goals.find(x => x.id === e.goalId); return `<div class="li" style="cursor:pointer" data-act="editlife" data-id="${e.id}"><span class="tl-ic">${(LIFE_TYPES[e.type] || '⭐').split(' ')[0]}</span><div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${fmtDate(e.date)}${g ? ` · goal ${fmt(g.saved)} of ${fmt(g.target)}` : ''}${num(e.monthly) ? ` · ${fmt(e.monthly)}/mo` : ''}${num(e.incomeChange) ? ` · income ${num(e.incomeChange) > 0 ? '+' : ''}${fmt(e.incomeChange)}/mo` : ''}</div></div>${num(e.cost) ? `<div class="amt num">${fmt(e.cost)}</div>` : ''}</div>`; }).join('') || '<div class="empty small">No life events yet.</div>'}</div></div>
+    </div>
+  </div>`;
+}
+function viewProtect() {
+  const est = S.estate || {}; const done = ESTATE_ITEMS.filter(([k]) => est[k]?.done).length;
+  const prem = S.policies.reduce((s,p) => s + (p.freq === 'payroll' ? 0 : num(p.premium) * ({monthly:1, quarterly:1/3, semiannual:1/6, annual:1/12}[p.freq] ?? 1)), 0);
+  const soon = renewalsSoon(60);
+  return header('Protection', 'Insurance policies, beneficiaries and documents', `<button class="btn primary" data-act="addpolicy">${ic('plus')}Policy</button>`) + `
+  <div class="grid g4">
+    ${kpi('Policies', String(S.policies.length), fmt(prem) + '/mo in premiums')}
+    ${kpi('Renewing in 60 days', String(soon.length), soon[0] ? `${esc(POLICY_TYPES[soon[0].type])} · ${fmtDate(soon[0].renews)}` : 'nothing soon')}
+    ${kpi('Checklist', `${done} / ${ESTATE_ITEMS.length}`, done === ESTATE_ITEMS.length ? 'all set' : 'items to review')}
+    ${kpi('Life coverage', fmt(S.policies.filter(p => p.type === 'life').reduce((s,p) => s + num(p.coverage), 0)), 'total death benefit')}
+  </div>
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card"><div class="card-head"><div><h2>Policies</h2><p class="hint">Tap to edit. Renewal dates show up in Insights a month ahead.</p></div><button class="btn sm" data-act="addpolicy">${ic('plus')}Add</button></div>
+      <div class="list">${[...S.policies].sort((a,b) => (a.renews||'9').localeCompare(b.renews||'9')).map(p => `<div class="li" style="cursor:pointer" data-act="editpolicy" data-id="${p.id}"><div class="grow"><div class="t">${esc(POLICY_TYPES[p.type])} · ${esc(p.provider)}</div><div class="s">${num(p.coverage) ? fmtK(num(p.coverage)) + ' coverage · ' : ''}${num(p.deductible) ? fmt(p.deductible) + ' deductible · ' : ''}${p.renews ? 'renews ' + fmtDate(p.renews) : 'no renewal date'}${p.beneficiary ? ' · beneficiary ' + esc(p.beneficiary) : ''}</div></div><div class="amt num">${p.freq === 'payroll' ? '<span class="small muted">payroll</span>' : fmt2(p.premium) + '<div class="s">' + p.freq + '</div>'}</div></div>`).join('') || '<div class="empty small">Add health, auto, renters, life or disability policies.</div>'}</div></div>
+    <div class="card"><h2>Beneficiaries &amp; documents</h2><p class="hint">Check items off as you handle them. Review once a year or after a big life event.</p>
+      <div class="list">${ESTATE_ITEMS.map(([k, l]) => `<label class="li check" style="cursor:pointer"><input type="checkbox" data-act="estate" data-k="${k}" ${est[k]?.done ? 'checked' : ''}><div class="grow"><div class="t" style="white-space:normal">${l}</div>${est[k]?.date ? `<div class="s">checked ${fmtDate(est[k].date)}</div>` : ''}</div></label>`).join('')}</div></div>
+  </div>`;
+}
+
 const VIEWS = [
   {k:'home', l:'Overview', i:'home'},
   {k:'goals', l:'Goals', i:'goal'},
   {k:'plan', l:'Budget', i:'plan'},
   {k:'split', l:'Split income', i:'split'},
   {k:'activity', l:'Activity', i:'list'},
+  {k:'debts', l:'Debts', i:'card'},
+  {k:'career', l:'Career & equity', i:'brief'},
   {k:'re', l:'Real estate', i:'house'},
+  {k:'life', l:'Life plan', i:'flag'},
   {k:'project', l:'Projections', i:'trend'},
+  {k:'protect', l:'Protection', i:'shield'},
   {k:'settings', l:'Settings', i:'gear'},
 ];
 const MOBILE_NAV = ['home','goals','plan','split','activity','more'];
 
 function renderApp() {
-  if (VIEW === 're' && !reOn()) VIEW = 'home';
-  const NAV = VIEWS.filter(x => x.k !== 're' || reOn());
+  if ((VIEW === 're' && !reOn()) || (VIEW === 'protect' && !protOn())) VIEW = 'home';
+  const NAV = VIEWS.filter(x => (x.k !== 're' || reOn()) && (x.k !== 'protect' || protOn()));
   const v = NAV.find(x => x.k === VIEW) || NAV[0];
   const side = NAV.map(x => `<button class="nav-btn ${x.k===VIEW?'on':''}" data-act="nav" data-v="${x.k}">${ic(x.i)}${x.l}</button>`).join('');
   const mob = MOBILE_NAV.map(k => k === 'more'
-    ? `<button class="nav-btn ${['project','settings','re'].includes(VIEW)?'on':''}" data-act="more">${ic('more')}More</button>`
+    ? `<button class="nav-btn ${!MOBILE_NAV.includes(VIEW)?'on':''}" data-act="more">${ic('more')}More</button>`
     : (x => `<button class="nav-btn ${x.k===VIEW?'on':''}" data-act="nav" data-v="${x.k}">${ic(x.i)}${x.l.split(' ')[0]}</button>`)(VIEWS.find(y => y.k === k))).join('');
   document.getElementById('root').innerHTML = `<div class="app">
     <aside class="side"><div class="brand">${LOGO}Northstar</div>${side}<div class="spacer"></div>
@@ -796,7 +1308,7 @@ function viewHome() {
   const now = new Date(); const daysLeft = new Date(now.getFullYear(), now.getMonth()+1, 0).getDate() - now.getDate() + 1;
   const evLeft = T.discretionary - evSpent; const up = upcomingRecurring(30);
   const intTotal = S.accounts.reduce((s,a) => s + (['savings','bond','cash','checking'].includes(a.type) ? interestMo(a) : 0), 0);
-  const acctSub = a => { const parts = [ACCT_TYPES[a.type] || '']; if (a.apy) parts.push((a.apy*100).toFixed(2) + '%'); if (a.type === 'bond' && a.maturity) parts.push(`matures ${fmtDate(a.maturity)} → ${fmt(maturityValue(a))}`); else if (a.apy && ['savings','cash','checking','bond'].includes(a.type)) parts.push(`~${fmt(interestMo(a))}/mo interest`); return parts.join(' · '); };
+  const acctSub = a => { const parts = [isDebt(a) ? (DEBT_KINDS[a.debtKind] || 'Debt') : ACCT_TYPES[a.type] || '']; if (a.apy) parts.push((a.apy*100).toFixed(2) + '%'); if (a.type === 'bond' && a.maturity) parts.push(`matures ${fmtDate(a.maturity)} → ${fmt(maturityValue(a))}`); else if (a.apy && ['savings','cash','checking','bond'].includes(a.type)) parts.push(`~${fmt(interestMo(a))}/mo interest`); return parts.join(' · '); };
   return header(`${greet}${S.settings.name ? ', ' + esc(S.settings.name) : ''}`, new Date().toLocaleDateString('en-US', {weekday:'long', month:'long', day:'numeric', year:'numeric'}) + (CFG ? ` · <span data-syncbadge>${esc(syncLabel())}</span>` : ''), `<button class="btn" data-act="quickadd">${ic('plus')}Transaction</button><button class="btn primary" data-act="nav" data-v="split">${ic('split')}Split income</button>`) + `
   <div class="grid g4">
     <div class="card kpi hero"><div class="label">Net worth</div><div class="value num">${fmt(nw)}</div><div class="foot"><span class="${chg>=0?'up':'down'} num">${chg>=0?'▲':'▼'} ${fmt(Math.abs(chg))}</span> since last month</div></div>
@@ -815,8 +1327,10 @@ function viewHome() {
         ...(T.reCF < 0 ? [{label:'Property costs', value:-T.reCF, color:'var(--s8)'}] : []),
         {label:'Investing', value:T.investing, color:'var(--s7)'},
         {label:'Goals', value:T.goals, color:'var(--s3)'},
+        ...(T.debt ? [{label:'Debt payments', value:T.debt, color:'var(--crit)'}] : []),
+        ...(T.sinking ? [{label:'Sinking funds', value:T.sinking, color:'var(--s4)'}] : []),
         {label:'Disposable income', value:Math.max(0,T.discretionary), color:'var(--s2)'},
-      ], Math.max(T.income + Math.max(0,T.reCF), T.recurring+T.investing+T.goals+Math.max(0,-T.reCF)))}${T.reCF > 0 ? `<p class="small muted" style="margin:8px 0 0">Includes +${fmt(T.reCF)}/mo rental cash flow.</p>` : ''}
+      ], Math.max(T.income + Math.max(0,T.reCF), T.recurring+T.investing+T.goals+T.debt+T.sinking+Math.max(0,-T.reCF)))}${T.reCF > 0 ? `<p class="small muted" style="margin:8px 0 0">Includes +${fmt(T.reCF)}/mo rental cash flow.</p>` : ''}
       ${T.discretionary < -0.5 ? `<p class="small" style="margin:12px 0 0"><span class="chip crit">${ic('alert')}Over-planned</span> You've planned ${fmt(-T.discretionary)} more than you earn each month.</p>` : ''}
       <div class="flow" style="margin-top:14px">
         <div class="fr"><span class="k">Recurring expenses paid this month</span><span class="num">${fmt(recSpent)} of ${fmt(T.recurring)}</span></div>
@@ -830,7 +1344,9 @@ function viewHome() {
       ${progress(T.discretionary > 0 ? evSpent / T.discretionary : 0, evLeft < 0 ? 'var(--crit)' : 'var(--s2)', true)}
       <p class="small muted" style="margin:10px 0 0">${evLeft > 0 ? `You can spend about <b>${fmt(evLeft/daysLeft)}</b> a day for the ${daysLeft} days left this month.` : 'You are past this month\'s disposable income.'}</p></div>
     <div class="card"><div class="card-head"><div><h2>Upcoming bills</h2><p class="hint">Next 30 days · ${fmt(T.recurring)}/mo of recurring expenses</p></div><button class="btn sm" data-act="addrecur">${ic('plus')}Add</button></div>
-      <div class="list">${up.map(r => `<div class="li" style="cursor:pointer" data-act="editrecur" data-id="${r.id}"><div class="grow"><div class="t">${esc(r.name)}</div><div class="s">${fmtDate(r.next)}${r.auto ? ' · auto-logs' : ''}</div></div><div class="amt num">${fmt2(r.amount)}</div></div>`).join('') || `<div class="empty small">Give your recurring expenses a due date to see them here.</div>`}</div></div>
+      <div class="list">${[...up.map(r => ({d:r.next, h:`<div class="li" style="cursor:pointer" data-act="editrecur" data-id="${r.id}"><div class="grow"><div class="t">${esc(r.name)}</div><div class="s">${fmtDate(r.next)}${r.auto ? ' · auto-logs' : ''}</div></div><div class="amt num">${fmt2(r.amount)}</div></div>`})),
+        ...S.sinking.filter(f => f.next && f.next <= isoDate(new Date(Date.now() + 30*864e5))).map(f => ({d:f.next, h:`<div class="li" style="cursor:pointer" data-act="paysink" data-id="${f.id}"><div class="grow"><div class="t">${esc(f.name)} <span class="chip">sinking fund</span></div><div class="s">${fmtDate(f.next)} · ${fmt(f.saved)} set aside</div></div><div class="amt num">${fmt2(f.amount)}</div></div>`})),
+        ...(protOn() ? renewalsSoon(30).map(p => ({d:p.renews, h:`<div class="li" style="cursor:pointer" data-act="editpolicy" data-id="${p.id}"><div class="grow"><div class="t">${esc(POLICY_TYPES[p.type])} insurance renews</div><div class="s">${fmtDate(p.renews)} · ${esc(p.provider)}</div></div><div class="amt num">${num(p.premium) ? fmt2(p.premium) : ''}</div></div>`})) : [])].sort((a,b) => a.d.localeCompare(b.d)).map(x => x.h).join('') || `<div class="empty small">Give your recurring expenses a due date to see them here.</div>`}</div></div>
   </div>
   <div class="grid g2" style="margin-top:16px">
     <div class="card"><div class="card-head"><div><h2>Goals</h2><p class="hint">${active.length} active · ${fmt(T.goals)}/mo committed</p></div><button class="btn sm" data-act="nav" data-v="goals">All goals</button></div>
@@ -854,6 +1370,10 @@ function insights() {
   const ef = S.goals.find(g => /emergency/i.test(g.name)); const burn = T.recurring + Math.max(0, -T.reCF) + Math.max(0, T.discretionary);
   if (ef && burn > 0) { const m = ef.saved / burn; out.push({k: m >= 3 ? 'good' : 'warn', i: m >= 3 ? 'check' : 'alert', t:`Emergency fund covers ${m.toFixed(1)} months`, d:`Based on ${fmt(burn)}/mo of expenses and spending. 3 to 6 months is the usual target.`}); }
   S.recurring.filter(r => r.freq === 'monthly').forEach(r => { const sp = spentRecurItem(r); if (r.amount > 0 && sp > r.amount + 0.5) out.push({k:'warn', i:'alert', t:`${esc(r.name)} cost more than planned`, d:`${fmt(sp)} this month vs ${fmt(r.amount)} planned.`}); });
+  const pv = pendingVests(); if (pv.length) out.unshift({k:'info', i:'spark', t:`${pv.length} RSU vest${pv.length > 1 ? 's' : ''} ready to log`, d:`<a href="#" data-act="nav" data-v="career">Open Career &amp; equity</a> to log ${pv.length > 1 ? 'them' : 'it'} and split or hold the shares.`});
+  S.grants.filter(g => isOption(g) && g.expiration && monthsUntil(g.expiration) <= 6).forEach(g => { const s = grantStatus(g); if (s.vested - num(g.exercised) > 0) out.unshift({k:'crit', i:'alert', t:`${esc(g.company)} options expire ${fmtDate(g.expiration)}`, d:`${s.vested - num(g.exercised)} vested options worth about ${fmt(s.vestedValue)} are lost if not exercised.`}); });
+  const hi = activeDebts().filter(a => a.apy >= .15); if (hi.length) out.push({k:'warn', i:'alert', t:`${fmt(hi.reduce((s,a) => s + owed(a), 0))} of high-interest debt`, d:`${hi.map(a => esc(a.name)).join(', ')} at ${pct(Math.max(...hi.map(a => a.apy)), 1)}. Paying this down beats most investments.`});
+  if (protOn()) renewalsSoon(30).forEach(p => out.push({k:'info', i:'info', t:`${esc(POLICY_TYPES[p.type])} insurance renews ${fmtDate(p.renews)}`, d:`${esc(p.provider)}. A good moment to compare quotes.`}));
   ownedProps().forEach(p => { const c = calcProp(p); if (c.rent && c.cf < 0) out.push({k:'warn', i:'house', t:`${esc(p.name)} loses ${fmt(-c.cf)}/mo`, d:'Rent doesn\'t cover the mortgage and costs. Check the breakdown in Real estate.'}); });
   if (!out.length) out.push({k:'good', i:'check', t:'Everything looks on track', d:'Nice work. Keep logging and check back after payday.'});
   return out.slice(0, 6);
@@ -912,7 +1432,7 @@ function goalCard(g) {
 
 function viewPlan() {
   const T = totals();
-  const rule = T.income ? [{l:'Needs', v:(T.recurNeed + Math.max(0, -T.reCF)) / T.income, t:.5}, {l:'Wants', v:(T.recurring - T.recurNeed + Math.max(0,T.discretionary)) / T.income, t:.3}, {l:'Saving & investing', v:(T.goals + T.investing)/T.income, t:.2}] : [];
+  const rule = T.income ? [{l:'Needs', v:(T.recurNeed + Math.max(0, -T.reCF) + T.debt + T.sinking) / T.income, t:.5}, {l:'Wants', v:(T.recurring - T.recurNeed + Math.max(0,T.discretionary)) / T.income, t:.3}, {l:'Saving & investing', v:(T.goals + T.investing)/T.income, t:.2}] : [];
   const evSp = spentThisMonth(EVERYDAY);
   const regular = S.incomes.filter(i => i.freq !== 'oneoff'), oneoff = S.incomes.filter(i => i.freq === 'oneoff');
   const recRow = r => { const sp = spentRecurItem(r); const m = recurMonthly(r); const monthly = r.freq === 'monthly';
@@ -928,6 +1448,8 @@ function viewPlan() {
         <div class="fr"><span class="k"><span class="dot" style="background:var(--s1)"></span>Recurring monthly expenses</span><span class="num">−${fmt2(T.recurring)}</span></div>
         <div class="fr"><span class="k"><span class="dot" style="background:var(--s7)"></span>Investing</span><span class="num">−${fmt2(T.investing)}</span></div>
         <div class="fr"><span class="k"><span class="dot" style="background:var(--s3)"></span>Goal savings</span><span class="num">−${fmt2(T.goals)}</span></div>
+        ${T.debt ? `<div class="fr"><span class="k"><span class="dot" style="background:var(--crit)"></span><a href="#" data-act="nav" data-v="debts">Debt payments</a></span><span class="num">−${fmt2(T.debt)}</span></div>` : ''}
+        ${S.sinking.length ? `<div class="fr"><span class="k"><span class="dot" style="background:var(--s4)"></span>Sinking funds</span><span class="num">−${fmt2(T.sinking)}</span></div>` : ''}
         <div class="fr total"><span class="k" style="color:var(--text)"><span class="dot" style="background:var(--s2)"></span>Disposable income</span><span class="num ${T.discretionary<0?'down':''}">${fmt2(T.discretionary)}</span></div>
       </div>
       ${T.discretionary < 0 ? `<p class="small"><span class="chip crit">${ic('alert')}Over-planned</span> Your plan is ${fmt(-T.discretionary)}/mo more than you earn.</p>` : `<p class="small muted" style="margin:10px 0 6px">About ${fmt(T.discretionary / (52/12))}/week or ${fmt(T.discretionary * 12 / 365, 2)}/day. Spent this month: <b>${fmt(evSp)}</b>.</p>${progress(T.discretionary ? evSp / T.discretionary : 0, evSp > T.discretionary ? 'var(--crit)' : 'var(--s2)')}`}
@@ -945,9 +1467,11 @@ function viewPlan() {
       <div style="margin-top:8px"><div class="row between small muted" style="margin-bottom:4px"><span>Paid this month</span><span class="num">${fmt(spentRecurring())} of ${fmt(T.recurring)}</span></div>${progress(T.recurring ? spentRecurring() / T.recurring : 0, 'var(--s1)')}</div>
       ${total(T.recurring)}</div>
     <div class="card"><div class="card-head"><div><h2>Investing</h2><p class="hint">Retirement and brokerage contributions</p></div><button class="btn sm" data-act="addline" data-kind="investing">${ic('plus')}Add</button></div>
-      <div class="list">${S.investing.map(x => `<div class="li" style="cursor:pointer" data-act="editline" data-kind="investing" data-id="${x.id}"><div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${x.accountId ? '→ ' + esc(acctName(x.accountId)) : ''}${x.external ? ' · payroll deduction' : ''}</div>${matchMo(x) ? `<div class="s up">+ ${fmt2(matchMo(x))}/mo employer match${matchFullAt(x) && num(x.amount) < matchFullAt(x) - 0.5 ? ` · put in ${fmt(matchFullAt(x))}/mo to get the full match` : ''}</div>` : ''}</div><div class="amt num">${fmt2(x.amount)}</div></div>`).join('') || '<div class="empty small">Nothing here yet.</div>'}</div>${total(T.investing)}</div>
+      <div class="list">${S.investing.map(x => `<div class="li" style="cursor:pointer" data-act="editline" data-kind="investing" data-id="${x.id}"><div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${x.accountId ? '→ ' + esc(acctName(x.accountId)) : ''}${x.external ? ' · payroll deduction' : ''}${x.pretax ? ' · pre-tax' : ''}</div>${matchMo(x) ? `<div class="s up">+ ${fmt2(matchMo(x))}/mo employer match${matchFullAt(x) && num(x.amount) < matchFullAt(x) - 0.5 ? ` · put in ${fmt(matchFullAt(x))}/mo to get the full match` : ''}</div>` : ''}</div><div class="amt num">${fmt2(x.amount)}</div></div>`).join('') || '<div class="empty small">Nothing here yet.</div>'}</div>${total(T.investing)}</div>
     <div class="card"><div class="card-head"><div><h2>Goal savings</h2><p class="hint">Set on each goal</p></div><button class="btn sm" data-act="nav" data-v="goals">Goals</button></div>
       <div class="list">${S.goals.filter(g=>g.status==='active').map(g => `<div class="li"><div class="grow"><div class="t">${esc(g.name)}</div><div class="s">→ ${esc(acctName(g.accountId))}</div></div><div class="amt num">${fmt2(g.monthly)}</div></div>`).join('') || '<div class="empty small">No active goals.</div>'}</div>${total(T.goals)}</div>
+    <div class="card"><div class="card-head"><div><h2>Sinking funds</h2><p class="hint">Irregular costs (car repairs, gifts, yearly bills). A bit is set aside each month and logged into the fund when you split a paycheck.</p></div><button class="btn sm" data-act="addsink">${ic('plus')}Add</button></div>
+      <div class="list">${S.sinking.map(f => { const due = f.next ? monthsUntil(f.next) : null; return `<div class="li"><div class="grow" style="cursor:pointer" data-act="editsink" data-id="${f.id}"><div class="t">${esc(f.name)}</div><div class="s num">${fmt(f.saved)} of ${fmt(f.amount)}${f.next ? ' · due ' + fmtDate(f.next) : ' · every ' + (f.every || 12) + ' mo'} · ${esc(acctName(f.accountId))}</div>${progress(num(f.amount) ? num(f.saved) / num(f.amount) : 0, 'var(--s4)')}</div><div class="amt num" style="min-width:90px">${fmt2(sinkMonthly(f))}<div class="s">per month</div></div><button class="btn sm" data-act="paysink" data-id="${f.id}">Paid</button></div>`; }).join('') || '<div class="empty small">None yet. Try car maintenance, holiday gifts or a yearly subscription.</div>'}</div>${S.sinking.length ? total(T.sinking) : ''}</div>
   </div>`;
 }
 
@@ -955,6 +1479,8 @@ function splitTargets() {
   return [
     ...S.goals.filter(g => g.status !== 'done' && g.saved < g.target).map(g => ({key:'g'+g.id, label:g.name, group:'Goal', accountId:g.accountId, goalId:g.id})),
     ...S.accounts.filter(a => ['savings','bond','investment','retirement'].includes(a.type)).map(a => ({key:'a'+a.id, label:a.name, group:ACCT_TYPES[a.type].split(' ')[0], accountId:a.id})),
+    ...activeDebts().map(a => ({key:'d'+a.id, label:'Debt: ' + a.name, group:'Debt', accountId:a.id})),
+    ...S.sinking.map(f => ({key:'s'+f.id, label:f.name, group:'Sinking fund', accountId:f.accountId, sinkingId:f.id})),
     ...(S.recurring.length ? [{key:'recur', label:RECUR, group:'Expenses'}] : []),
   ];
 }
@@ -967,6 +1493,8 @@ function splitPlan(amount, incomeId) {
     const share = amount / (T.income || 1);
     if (T.recurring) rows.push({key:'recur', label:RECUR, group:'Expenses', accountId:home, amt:T.recurring * share});
     if (T.reCF < 0) rows.push({key:'reprop', label:'Property costs (mortgage etc.)', group:'Expenses', accountId:home, amt:-T.reCF * share});
+    debtPayThisMonth().forEach(x => rows.push({key:'d'+x.a.id, label:'Debt: ' + x.a.name, group:'Debt', accountId:x.a.id, amt:x.amt * share}));
+    S.sinking.filter(f => sinkMonthly(f) > 0).forEach(f => rows.push({key:'s'+f.id, label:f.name, sub:'sinking fund', group:'Sinking fund', accountId:f.accountId, sinkingId:f.id, amt:sinkMonthly(f) * share}));
     S.investing.filter(x => !x.external).forEach(x => rows.push({key:'i'+x.id, label:x.name, group:'Investing', accountId:x.accountId, amt:num(x.amount) * share}));
     S.goals.filter(g => g.status === 'active' && g.monthly > 0).forEach(g => rows.push({key:'g'+g.id, label:g.name, group:'Goal', accountId:g.accountId, goalId:g.id, amt:g.monthly * share}));
     rows.forEach(r => { if (UI.splitOverrides[r.key] != null) r.amt = UI.splitOverrides[r.key]; });
@@ -1023,7 +1551,7 @@ function logSplit() {
   const tag = 'Split: ' + inc.name; const link = uid();
   S.transactions.push({id:uid(), date, accountId:inc.accountId, type:'Income', category:'', note:tag, amount:round2(amount), link});
   const byAcct = {};
-  rows.forEach(r => { if (r.goalId) { const g = S.goals.find(x => x.id === r.goalId); if (g) g.saved = round2(g.saved + r.amt); } if (r.accountId && r.accountId !== inc.accountId && r.amt) byAcct[r.accountId] = (byAcct[r.accountId] || 0) + r.amt; });
+  rows.forEach(r => { if (r.sinkingId) { const f = S.sinking.find(x => x.id === r.sinkingId); if (f) f.saved = round2(num(f.saved) + r.amt); } if (r.goalId) { const g = S.goals.find(x => x.id === r.goalId); if (g) g.saved = round2(g.saved + r.amt); } if (r.accountId && r.accountId !== inc.accountId && r.amt) byAcct[r.accountId] = (byAcct[r.accountId] || 0) + r.amt; });
   Object.entries(byAcct).forEach(([id, v]) => {
     S.transactions.push({id:uid(), date, accountId:inc.accountId, type:'Transfer', category:'', note:`${tag} → ${acctName(id)}`, amount:-round2(v), link});
     S.transactions.push({id:uid(), date, accountId:id, type:'Transfer', category:'', note:`${tag} ← ${acctName(inc.accountId)}`, amount:round2(v), link});
@@ -1095,13 +1623,18 @@ function viewProject() {
   if (retAccts.length || rePs.length) {
     const st = S.settings; const age = num(st.age); const years = Math.max(0, num(st.retireAge) - age); const n = Math.round(years * 12);
     UI.retAcctM = UI.retAcctM || {};
-    const rows = retAccts.map(a => { const rate = a.apy || st.retReturn; const planM = S.investing.filter(x => x.accountId === a.id).reduce((s,x)=>s+num(x.amount),0); const own = UI.retAcctM[a.id] ?? planM; const em = matchForAcct(a.id, own); const m = own + em; const r = rate/12; const f = Math.pow(1+r, n); return {a, rate, own, em, m, bal:balance(a), fv: balance(a)*f + (r ? m*(f-1)/r : m*n)}; });
+    const now0 = new Date(); const scl = []; for (let k = 0; k <= n; k++) scl.push(salaryScale(addMonths(now0, k)));
+    const rows = retAccts.map(a => { const rate = a.apy || st.retReturn; const lines = S.investing.filter(x => x.accountId === a.id); const planM = lines.reduce((s,x)=>s+num(x.amount),0); const own = UI.retAcctM[a.id] ?? planM; const em = matchForAcct(a.id, own); const r = rate/12;
+      const yb = [balance(a)]; let b = balance(a); for (let k = 1; k <= n; k++) { const d = addMonths(now0, k); const o = own * scl[k]; const m = lines.length ? lines.reduce((s,l) => s + matchMoAt(l, o * (planM ? num(l.amount) / planM : 1 / lines.length), d), 0) : 0; b = b * (1 + r) + o + m; if (k % 12 === 0) yb.push(b); }
+      if (n % 12) yb.push(b);
+      return {a, rate, own, em, m:own + em, bal:balance(a), fv:b, yb}; });
+    const gRows = S.grants.filter(g => !isOption(g) && vestSchedule(g).some(v => v.date > todayISO() && vestChoice(g, v) === 'hold')).map(g => ({g, fv:heldVestsValue(addMonths(now0, n), todayISO(), g)}));
     const reRows = rePs.map(p => ({p, now:calcProp(p).equity, fv:calcProp(p, years).equity}));
-    const total = rows.reduce((s,x) => s + x.fv, 0) + reRows.reduce((s,x) => s + x.fv, 0), now = rows.reduce((s,x) => s + x.bal, 0) + reRows.reduce((s,x) => s + x.now, 0), mTot = rows.reduce((s,x) => s + x.m, 0);
+    const total = rows.reduce((s,x) => s + x.fv, 0) + reRows.reduce((s,x) => s + x.fv, 0) + gRows.reduce((s,x) => s + x.fv, 0), now = rows.reduce((s,x) => s + x.bal, 0) + reRows.reduce((s,x) => s + x.now, 0), mTot = rows.reduce((s,x) => s + x.m, 0);
     const pts = []; const bals = rows.map(x => x.bal);
     pts.push({x:String(Math.floor(age)), y:now, label:'Age ' + age + ' · today'});
-    for (let y = 1; y <= Math.ceil(years); y++) { for (let k = 0; k < 12; k++) rows.forEach((x,i) => bals[i] = bals[i] * (1 + x.rate/12) + x.m); const reEq = reRows.map(x => calcProp(x.p, Math.min(y, years)).equity); pts.push({x:String(Math.floor(age + y)), y:bals.reduce((s,v)=>s+v,0) + reEq.reduce((s,v)=>s+v,0), label:'Age ' + (age + y) + ' · ' + (new Date().getFullYear() + y), extra: [...rows.map((x,i) => [x.a.name, fmt(bals[i])]), ...reRows.map((x,i) => [x.p.name + ' equity', fmt(reEq[i])])]}); }
-    out += `<div class="card" style="margin-top:16px"><div class="card-head"><div><h2>All long-term accounts</h2><p class="hint">Every retirement and investment account${rePs.length ? ' plus real estate equity' : ''} together, from age ${age} to ${st.retireAge}. Change a monthly amount to try a what-if (your budget isn't changed). Tap an account name to edit its return.</p></div></div>
+    for (let y = 1; y <= Math.ceil(years); y++) { rows.forEach((x,i) => bals[i] = x.yb[Math.min(y, x.yb.length - 1)]); const reEq = reRows.map(x => calcProp(x.p, Math.min(y, years)).equity); const gv = gRows.map(x => heldVestsValue(addMonths(now0, Math.min(y * 12, n)), todayISO(), x.g)); pts.push({x:String(Math.floor(age + y)), y:bals.reduce((s,v)=>s+v,0) + reEq.reduce((s,v)=>s+v,0) + gv.reduce((s,v)=>s+v,0), label:'Age ' + (age + y) + ' · ' + (new Date().getFullYear() + y), extra: [...rows.map((x,i) => [x.a.name, fmt(bals[i])]), ...reRows.map((x,i) => [x.p.name + ' equity', fmt(reEq[i])]), ...gRows.map((x,i) => [x.g.company + ' held shares', fmt(gv[i])])]}); }
+    out += `<div class="card" style="margin-top:16px"><div class="card-head"><div><h2>All long-term accounts</h2><p class="hint">Every retirement and investment account${rePs.length ? ' plus real estate equity' : ''} together, from age ${age} to ${st.retireAge}. Change a monthly amount to try a what-if (your budget isn't changed). Tap an account name to edit its return.${careerSteps().length && S.settings.growContrib !== false ? ' Contributions and match grow with the raises in your Career timeline.' : ''}</p></div></div>
       <div class="grid g4" style="margin-bottom:12px">
         <div class="kpi"><div class="label">Today</div><div class="value num" style="font-size:20px">${fmt(now)}</div></div>
         <div class="kpi"><div class="label">Contributing</div><div class="value num" style="font-size:20px">${fmt(mTot)}/mo</div>${rows.some(x => x.em) ? `<div class="foot">incl. ${fmt(rows.reduce((s,x)=>s+x.em,0))} employer match</div>` : ''}</div>
@@ -1111,6 +1644,7 @@ function viewProject() {
       <div class="grid g2"><div class="scroll-x"><table class="tbl"><thead><tr><th>Account</th><th class="r">Now</th><th class="r">Return</th><th class="r">Monthly</th><th class="r">At ${st.retireAge}</th></tr></thead><tbody>
         ${rows.map(x => `<tr><td><a href="#" data-act="editacct" data-id="${x.a.id}">${esc(x.a.name)}</a></td><td class="r num">${fmtK(x.bal)}</td><td class="r num"><a href="#" data-act="editacct" data-id="${x.a.id}">${(x.rate*100).toFixed(1)}%</a></td><td class="r"><input class="inp inline num" style="width:84px;text-align:right" inputmode="decimal" data-act="retAcctM" data-id="${x.a.id}" value="${round2(x.own)}">${x.em ? `<div class="small up num">+${fmt(x.em)} match</div>` : ''}</td><td class="r num"><b>${fmtK(x.fv)}</b></td></tr>`).join('')}
         ${reRows.map(x => `<tr><td><a href="#" data-act="nav" data-v="re">🏠 ${esc(x.p.name)}</a>${x.p.status === 'owned' ? '' : ' <span class="chip info">what-if</span>'}</td><td class="r num">${fmtK(x.now)}</td><td class="r num">${num(x.p.appreciation)}%</td><td class="r num muted">equity</td><td class="r num"><b>${fmtK(x.fv)}</b></td></tr>`).join('')}
+        ${gRows.map(x => `<tr><td><a href="#" data-act="nav" data-v="career">📈 ${esc(x.g.company)} RSUs held</a></td><td class="r num">—</td><td class="r num">${num(x.g.growth)}%</td><td class="r num muted">vests</td><td class="r num"><b>${fmtK(x.fv)}</b></td></tr>`).join('')}
         <tr style="font-weight:650"><td>Total</td><td class="r num">${fmtK(now)}</td><td></td><td class="r num">${fmt(mTot)}</td><td class="r num">${fmtK(total)}</td></tr>
       </tbody></table>${Object.keys(UI.retAcctM).length ? '<p class="small"><a href="#" data-act="retReset">Reset to my plan</a></p>' : ''}</div>
       <div>${lineChart('retall', pts, {name:'Total', aria:'Combined long-term accounts by age', color:'var(--s7)', xTicks:8})}</div></div></div>`;
@@ -1207,6 +1741,8 @@ function viewSettings() {
       <p class="small muted" style="margin-top:12px">If you forget the passcode the data can't be recovered, so keep a backup.</p></div>
     <div class="card"><div class="card-head"><div><h2>Real estate</h2><p class="hint">${reOn() ? 'On: the Real estate tab is visible and owned properties count in net worth and your budget.' : 'Off: hidden everywhere. Your properties are kept, so you can turn it back on any time.'}</p></div><button class="switch ${reOn() ? 'on' : ''}" data-act="toggleRE" aria-label="Real estate on or off"></button></div>
       ${reOn() ? `<p class="small muted">${S.properties.length} propert${S.properties.length === 1 ? 'y' : 'ies'} · <a href="#" data-act="nav" data-v="re">Open Real estate</a></p>` : ''}</div>
+    <div class="card"><div class="card-head"><div><h2>Insurance &amp; estate</h2><p class="hint">${protOn() ? 'On: the Protection tab tracks policies, renewals, beneficiaries and documents.' : 'Off: turn on to track insurance policies, renewals, beneficiaries and key documents.'}</p></div><button class="switch ${protOn() ? 'on' : ''}" data-act="toggleProt" aria-label="Insurance and estate on or off"></button></div>
+      ${protOn() ? `<p class="small muted">${S.policies.length} polic${S.policies.length === 1 ? 'y' : 'ies'} · <a href="#" data-act="nav" data-v="protect">Open Protection</a></p>` : ''}</div>
     <div class="card"><h2>Backup &amp; move between devices</h2><p class="hint">Export a backup file, then import it on your phone or another computer.</p>
       <div class="row"><button class="btn primary" data-act="export">${ic('down')}Export backup</button><button class="btn" data-act="import">Import backup</button><button class="btn" data-act="csv">Transactions CSV</button></div>
       <p class="small muted" style="margin-top:12px">Importing replaces the data on this device. Backups are plain files, so store them somewhere private.</p>
@@ -1214,7 +1750,7 @@ function viewSettings() {
   </div>
   <p class="small muted" style="text-align:center;margin-top:20px">Northstar v${APPVER} · works offline · ${location.protocol === 'file:' ? 'running from a local file' : 'installed web app'}</p>`;
 }
-const VIEW_FN = { re:viewRE, home:viewHome, goals:viewGoals, plan:viewPlan, split:viewSplit, activity:viewActivity, project:viewProject, settings:viewSettings };
+const VIEW_FN = { debts:viewDebts, career:viewCareer, life:viewLife, protect:viewProtect, re:viewRE, home:viewHome, goals:viewGoals, plan:viewPlan, split:viewSplit, activity:viewActivity, project:viewProject, settings:viewSettings };
 
 /* ---------- events ---------- */
 document.addEventListener('click', async e => {
@@ -1225,13 +1761,32 @@ document.addEventListener('click', async e => {
   const g = id ? S.goals.find(x => x.id === id) : null;
   switch (a) {
     case 'nav': VIEW = el.dataset.v; renderApp(); scrollTo(0,0); break;
-    case 'more': openForm({ title:'More', fields:[{type:'html', html:`<div class="list">${VIEWS.filter(v => !MOBILE_NAV.includes(v.k) && (v.k !== 're' || reOn())).map(v => `<button type="button" class="nav-btn" data-act="nav" data-v="${v.k}" style="padding:14px 6px">${ic(v.i)}${v.l}</button>`).join('')}${cryptoKey ? `<button type="button" class="nav-btn" data-act="lock" style="padding:14px 6px">${ic('lock')}Lock now</button>` : ''}</div>`}], onSave:()=>{}, saveLabel:'Close' }); break;
+    case 'more': openForm({ title:'More', fields:[{type:'html', html:`<div class="list">${VIEWS.filter(v => !MOBILE_NAV.includes(v.k) && (v.k !== 're' || reOn()) && (v.k !== 'protect' || protOn())).map(v => `<button type="button" class="nav-btn" data-act="nav" data-v="${v.k}" style="padding:14px 6px">${ic(v.i)}${v.l}</button>`).join('')}${cryptoKey ? `<button type="button" class="nav-btn" data-act="lock" style="padding:14px 6px">${ic('lock')}Lock now</button>` : ''}</div>`}], onSave:()=>{}, saveLabel:'Close' }); break;
     case 'quickadd': closeModal(); editTxn(); break;
     case 'quickexp': editTxn(null, {category:EVERYDAY}); break;
     case 'move': editTxn(null, {type:'Transfer', category:''}); break;
     case 'retReset': UI.retAcctM = {}; refresh(); break;
     case 'toggleRE': S.settings.realEstate = !reOn(); save(); toast(reOn() ? 'Real estate on' : 'Real estate off (your properties are kept)'); if (reOn() && VIEW === 'settings') VIEW = 're'; refresh(); break;
     case 'addprop': editProperty(); break;
+    case 'addgrant': editGrant(); break;
+    case 'editgrant': editGrant(S.grants.find(x => x.id === id)); break;
+    case 'addcareer': editCareer(); break;
+    case 'editcareer': editCareer(S.career.find(x => x.id === id)); break;
+    case 'editjob': { const st = S.settings; openForm({ title:'Current role', fields:[{k:'jobTitle', label:'Title', value:st.jobTitle}, {k:'salary', label:'Annual salary (before tax)', type:'money', value:st.salary || ''}, {k:'bonusPct', label:'Target yearly bonus, % of salary', type:'number', value:st.bonusPct || ''}, {k:'hireDate', label:'Hire date (for match vesting)', type:'date', value:st.hireDate}], onSave: v => { Object.assign(st, v); save(); } }); break; }
+    case 'careerPrefs': { const st = S.settings; openForm({ title:'Raises in projections', fields:[{k:'growContrib', label:'Grow my retirement contributions with my salary', type:'check', value:st.growContrib !== false}, {k:'raiseSave', label:'Share of each raise (after tax) that I save', type:'number', value:st.raiseSave ?? 50, hint:'The rest is assumed spent. Used in the Life plan.'}], onSave: v => { Object.assign(st, v); save(); } }); break; }
+    case 'logvest': logVest(S.grants.find(x => x.id === id), el.dataset.date); break;
+    case 'skipvest': { const gr = S.grants.find(x => x.id === id); gr.logged[el.dataset.date] = true; save(); refresh(); break; }
+    case 'vestChoice': { const gr = S.grants.find(x => x.id === id); const d = el.dataset.date; const v = vestSchedule(gr).find(x => x.date === d); gr.decisions[d] = vestChoice(gr, v) === 'hold' ? 'sell' : 'hold'; save(); refresh(); break; }
+    case 'exercise': exerciseForm(S.grants.find(x => x.id === id)); break;
+    case 'adddebt': editDebt(); break;
+    case 'addlife': editLife(); break;
+    case 'editlife': editLife(S.life.find(x => x.id === id)); break;
+    case 'addsink': editSinking(); break;
+    case 'editsink': editSinking(S.sinking.find(x => x.id === id)); break;
+    case 'paysink': paySinking(S.sinking.find(x => x.id === id)); break;
+    case 'addpolicy': editPolicy(); break;
+    case 'editpolicy': editPolicy(S.policies.find(x => x.id === id)); break;
+    case 'toggleProt': S.settings.protection = !protOn(); save(); toast(protOn() ? 'Protection on' : 'Protection off (your info is kept)'); if (protOn() && VIEW === 'settings') VIEW = 'protect'; refresh(); break;
     case 'editprop': editProperty(S.properties.find(x => x.id === id)); break;
     case 'propStatus': { const pr = S.properties.find(x => x.id === id); if (pr.status !== 'owned' && !pr.purchaseDate) pr.purchaseDate = todayISO(); pr.status = pr.status === 'owned' ? 'whatif' : 'owned'; save(); refresh(); toast(pr.status === 'owned' ? `${pr.name} now counts in your net worth and budget` : `${pr.name} is a what-if again`); break; }
     case 'propgoal': { const pr = S.properties.find(x => x.id === id); const c = calcProp(pr); editGoal(); setTimeout(() => { const f = n => document.getElementById('f_' + n); if (f('name')) { f('name').value = (pr.status === 'owned' ? 'Renovation: ' : 'Down payment: ') + pr.name; f('target').value = pr.status === 'owned' ? '' : Math.round(c.down + c.closing + c.repairs); if (f('propertyId')) f('propertyId').value = pr.id; f('spend').checked = true; } }, 0); break; }
@@ -1286,6 +1841,8 @@ document.addEventListener('change', e => {
   if (a === 'projMonths') { S.settings.projMonths = +el.value; save(); refresh(); }
   if (a === 'retAcct') { UI.retAcct = el.value; UI.retMonthly = null; refresh(); }
   if (a === 'reYears') { UI.reYears = +el.value; refresh(); }
+  if (a === 'lifeYears') { UI.lifeYears = +el.value; refresh(); }
+  if (a === 'estate') { S.estate[el.dataset.k] = {done:el.checked, date:todayISO()}; save(); refresh(); }
   if (a === 'reWhatIf') { UI.reWhatIf = el.checked; refresh(); }
   if (a === 'retAcctM') { UI.retAcctM[el.dataset.id] = num(el.value); refresh(); }
   if (a === 'splitInc') { UI.splitIncome = el.value; UI.splitAmt = null; UI.splitOverrides = {}; refresh(); }
