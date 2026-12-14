@@ -449,7 +449,14 @@ function runAutomations() {
   return r + i.n;
 }
 function upcomingRecurring(days = 30) { const end = isoDate(new Date(Date.now() + days*864e5)); return S.recurring.filter(r => r.next && r.next <= end).sort((a,b) => a.next.localeCompare(b.next)); }
-const incomeMonthly = inc => inc.active === false || inc.freq === 'oneoff' ? 0 : num(inc.amount) * (FREQ[inc.freq]?.pm ?? 1);
+const PER_YEAR = { weekly:52, biweekly:26, semimonthly:24, monthly:12, quarterly:4, annual:1 };
+const hasSalaryIncome = () => S.incomes.some(i => i.fromSalary && i.freq !== 'oneoff' && i.active !== false);
+const isPayroll = x => !!x.external || (!!x.pretax && hasSalaryIncome());
+const payStartISO = inc => inc.start && inc.start > todayISO() ? inc.start : todayISO();
+function salaryNetAnnual(d = new Date()) { return taxEstimate(salaryAt(d), salaryScale(d)).net - 12 * S.investing.filter(x => x.external && !x.pretax).reduce((s,x) => s + num(x.amount), 0); }
+const incAmt = (inc, d) => inc.fromSalary && inc.freq !== 'oneoff' && num(S.settings.salary) ? round2(salaryNetAnnual(d || parseD(payStartISO(inc))) / (PER_YEAR[inc.freq] || 12)) : num(inc.amount);
+const incomeMonthly = inc => inc.active === false || inc.freq === 'oneoff' ? 0 : incAmt(inc) * (FREQ[inc.freq]?.pm ?? 1);
+function payStart() { const ds = S.incomes.filter(i => i.freq !== 'oneoff' && i.active !== false && i.start && i.start > todayISO()).map(i => i.start).sort(); return ds.length && ds.length === S.incomes.filter(i => i.freq !== 'oneoff' && i.active !== false).length ? ds[0] : null; }
 /* ---------- real estate ---------- */
 const PROP_TYPES = { rental:'Long-term rental', primary:'My home', househack:'House hack', str:'Short-term rental', multifamily:'Multifamily', commercial:'Commercial', flip:'Flip', land:'Land', other:'Other' };
 const reOn = () => !!S.settings.realEstate;
@@ -484,6 +491,7 @@ function matchForAcct(id, m) { const xs = S.investing.filter(x => x.accountId ==
 function totals() {
   const income = S.incomes.reduce((s,i) => s + incomeMonthly(i), 0);
   const investing = S.investing.reduce((s,x) => s + num(x.amount), 0);
+  const payroll = S.investing.filter(isPayroll).reduce((s,x) => s + num(x.amount), 0);
   const goals = S.goals.filter(g => g.status === 'active').reduce((s,g) => s + num(g.monthly), 0);
   const owned = ownedProps(); const replaced = new Set(owned.map(p => p.replacesId).filter(Boolean));
   const recurs = S.recurring.filter(r => !replaced.has(r.id));
@@ -492,10 +500,10 @@ function totals() {
   const reCF = owned.reduce((s,p) => s + calcProp(p).cf, 0);
   const debt = activeDebts().length ? debtPayThisMonth().reduce((s,x) => s + x.amt, 0) : 0;
   const sinking = S.sinking.reduce((s,f) => s + sinkMonthly(f), 0);
-  const discretionary = income + reCF - recurring - investing - goals - debt - sinking;
+  const discretionary = income + reCF - recurring - (investing - payroll) - goals - debt - sinking;
   const saveRate = (income + Math.max(0, reCF)) ? (investing + goals) / (income + Math.max(0, reCF)) : 0;
   const match = S.investing.reduce((s,x) => s + matchMo(x), 0);
-  return { income, recurring, recurNeed, investing, match, goals, debt, sinking, reCF, replaced, discretionary, disposable:discretionary, unassigned:discretionary, saveRate };
+  return { income, recurring, recurNeed, investing, payroll, match, goals, debt, sinking, reCF, replaced, discretionary, disposable:discretionary, unassigned:discretionary, saveRate };
 }
 const inMonth = t => t.date.slice(0,7) === monthKey(new Date()) && t.amount < 0 && t.type !== 'Transfer';
 const spentRecurItem = r => -S.transactions.filter(t => inMonth(t) && ((t.category||'').toLowerCase() === r.name.toLowerCase() || (t.category === RECUR && (t.note||'').toLowerCase().startsWith(r.name.toLowerCase())))).reduce((s,t) => s + t.amount, 0);
@@ -503,19 +511,42 @@ function spentRecurring() { const names = new Set(S.recurring.map(r => r.name.to
 const interestMo = a => a.apy && !isDebt(a) ? balance(a) * (Math.pow(1 + a.apy, 1/12) - 1) : 0;
 function maturityValue(a) { if (!a.maturity) return null; const yrs = Math.max(0, (parseD(a.maturity) - new Date()) / (365.25*864e5)); return balance(a) * Math.pow(1 + a.apy, yrs); }
 const goalApy = g => acct(g.accountId)?.apy || 0;
+const goalStartISO = g => { const st = g.startDate || payStart(); return st && st > todayISO() ? st : todayISO(); };
+const monthsFromNow = ds => { const n = monthsUntil(ds); return Math.max(0, n); };
+function plannedDeposits(g) { // future deposits that will land in this goal
+  const out = (g.lumps || []).filter(l => !l.done && l.date >= todayISO()).map(l => ({...l, src:'plan'}));
+  S.incomes.filter(i => i.freq === 'oneoff' && i.date && i.date >= todayISO() && num((i.alloc || {})['g' + g.id]) > 0).forEach(i => out.push({id:'inc_' + i.id, date:i.date, amount:num(i.amount) * num(i.alloc['g' + g.id]) / 100, note:i.name, src:'income'}));
+  return out.sort((a,b) => a.date.localeCompare(b.date));
+}
+const overdueDeposits = g => (g.lumps || []).filter(l => !l.done && l.date < todayISO());
 function goalRequired(g) {
-  const rem = g.target - g.saved; if (rem <= 0) return 0;
-  const n = monthsUntil(g.date); if (!g.date) return 0; if (n <= 0) return rem;
-  const r = goalApy(g) / 12;
-  if (r <= 0) return rem / n;
-  const f = Math.pow(1 + r, n);
-  return Math.max(0, (g.target - g.saved * f) * r / (f - 1));
+  if (g.target - g.saved <= 0 || !g.date) return 0;
+  const n = monthsUntil(g.date); const r = goalApy(g) / 12; const grow = k => Math.pow(1 + r, k);
+  const lumps = plannedDeposits(g).filter(l => l.date <= g.date).reduce((s,l) => s + l.amount * grow(Math.max(0, n - monthsFromNow(l.date))), 0);
+  const rem = g.target - g.saved * grow(Math.max(0, n)) - lumps; if (rem <= 0) return 0;
+  const c = n - Math.min(n, monthsFromNow(goalStartISO(g))); if (c <= 0) return rem;
+  return Math.max(0, r > 0 ? rem * r / (grow(c) - 1) : rem / c);
 }
 function goalFinish(g, monthly = g.monthly) {
   if (g.saved >= g.target) return 0;
-  const r = goalApy(g) / 12; let b = g.saved;
-  for (let m = 1; m <= 1200; m++) { b = b * (1 + r) + monthly; if (b >= g.target) return m; }
+  const r = goalApy(g) / 12; let b = g.saved; const k0 = monthsFromNow(goalStartISO(g));
+  const lumps = plannedDeposits(g).map(l => ({m:Math.max(1, monthsFromNow(l.date)), a:l.amount}));
+  for (let m = 1; m <= 1200; m++) { b = b * (1 + r) + (m > k0 ? monthly : 0) + lumps.filter(l => l.m === m).reduce((s,l) => s + l.a, 0); if (b >= g.target) return m; }
   return null;
+}
+function goalSavedAt(g, m) { // projected saved amount m months from now
+  const r = goalApy(g) / 12; let b = g.saved; const k0 = monthsFromNow(goalStartISO(g)); const lumps = plannedDeposits(g).map(l => ({m:Math.max(1, monthsFromNow(l.date)), a:l.amount}));
+  for (let k = 1; k <= m; k++) { b = b * (1 + r) + (k > k0 && b < g.target ? Math.min(g.monthly, g.target - b) : 0) + lumps.filter(l => l.m === k).reduce((s,l) => s + l.a, 0); }
+  return b;
+}
+function planDeposit(g, l) {
+  const isNew = !l; l = l || {id:uid(), date:'', amount:'', note:'', done:false};
+  openForm({ title: isNew ? `Plan a future deposit to ${g.name}` : 'Edit planned deposit', note:'A lump sum you expect to add later, like part of a bonus, a tax refund or a gift. Your monthly amount needed today goes down to account for it.', fields:[
+    {k:'date', label:'Date', type:'date', value:l.date, req:1},
+    {k:'amount', label:'Amount', type:'money', value:l.amount, req:1},
+    {k:'note', label:'From (optional)', value:l.note, ph:'Bonus, tax refund, gift…'},
+  ], onSave: v => { if (!v.date || !v.amount) { toast('Add a date and amount'); return false; } Object.assign(l, v); g.lumps = g.lumps || []; if (isNew) g.lumps.push(l); save(); },
+     onDelete: isNew ? null : () => { g.lumps = g.lumps.filter(x => x !== l); save(); } });
 }
 function goalStatus(g) {
   if (g.status === 'done' || g.saved >= g.target) return {k:'good', l:'Funded', icon:'check'};
@@ -643,12 +674,16 @@ function editIncome(inc) {
   const isNew = !inc; inc = inc || {id:uid(), name:'', amount:0, freq:'biweekly', active:true, accountId:S.accounts[0]?.id, alloc:{}};
   openForm({ title: isNew ? 'Add income stream' : 'Edit income stream', fields:[
     {k:'name', label:'Name', value:inc.name, ph:'e.g. Paycheck, Side gig, Freelance', req:1},
-    {k:'amount', label:'Amount each time (take-home)', type:'money', value:inc.amount || ''},
+    {k:'fromSalary', label:'Calculate from my salary (estimated take-home after taxes and payroll deductions)', type:'check', value:inc.fromSalary},
+    {k:'amount', label:'Amount each time (take-home)', type:'money', value:inc.amount || '', hint: num(S.settings.salary) ? `From your ${fmt(S.settings.salary)} salary this would be about ${fmt2(salaryNetAnnual() / (PER_YEAR[inc.freq] || 26))} per ${inc.freq === 'semimonthly' ? 'half-month' : 'paycheck'}. Not used when "Calculate from my salary" is checked.` : 'Add your salary on the Career & equity tab to calculate this automatically.'},
+    {k:'start', label:'First paycheck date (if it hasn\'t started yet)', type:'date', value:inc.start || '', hint:'Goals start saving from this date, and their monthly amounts adjust to it.'},
     {k:'freq', label:'How often', type:'select', value:inc.freq, options:[...Object.entries(FREQ).map(([v,o]) => ({v, l:o.l})), {v:'oneoff', l:'One-time (bonus, tax refund, gift)'}], hint:'One-time income isn\'t counted in your monthly plan and gets its own split percentages.'},
     {k:'date', label:'Expected date (one-time only, optional)', type:'date', value:inc.date || ''},
     {k:'accountId', label:'Lands in', type:'select', value:inc.accountId, options:acctOptions()},
     {k:'active', label:'Count this in my monthly plan (regular income)', type:'check', value:inc.active !== false},
-  ], onSave: v => { Object.assign(inc, v); if (isNew) S.incomes.push(inc); save(); }, onDelete: isNew ? null : () => { S.incomes = S.incomes.filter(x => x !== inc); save(); } });
+  ], onSave: v => { const moved = (v.start || '') !== (inc.start || ''); Object.assign(inc, v); if (isNew) S.incomes.push(inc);
+      if (moved && inc.freq !== 'oneoff') { const gs = S.goals.filter(g => g.status === 'active' && g.date && g.saved < g.target); gs.forEach(g => g.monthly = round2(goalRequired(g))); if (gs.length) toast(`${gs.length} goal amounts re-sized for pay starting ${inc.start && inc.start > todayISO() ? fmtDate(inc.start) : 'now'}`); }
+      save(); }, onDelete: isNew ? null : () => { S.incomes = S.incomes.filter(x => x !== inc); save(); } });
 }
 function editLine(kind, line) {
   const isNew = !line; line = line || {id:uid(), name:'', amount:0, accountId: kind === 'investing' ? S.accounts.find(a => a.type === 'retirement')?.id : S.accounts.find(a=>a.type==='checking')?.id};
@@ -735,6 +770,7 @@ function editGoal(g) {
     {k:'saved', label:'Already saved toward it', type:'money', value:g.saved || '', hint:'Money in the account that you have earmarked for this goal.'},
     {k:'date', label:'Target date', type:'date', value:g.date},
     {k:'monthly', label:'Planned monthly contribution', type:'money', value:g.monthly || '', hint:'Leave blank and use "Set to required" to auto-calculate.'},
+    {k:'startDate', label:'Start saving on (optional)', type:'date', value:g.startDate || '', hint: payStart() ? `Blank = when your pay starts (${fmtDate(payStart())}).` : 'Blank = now. Use this if saving for this goal starts later.'},
     {k:'accountId', label:'Saved in account', type:'select', value:g.accountId, options:acctOptions()},
     {k:'priority', label:'Priority', type:'select', value:g.priority, options:[{v:1,l:'High'},{v:2,l:'Medium'},{v:3,l:'Low'}]},
     {k:'status', label:'Status', type:'select', value:g.status, options:[{v:'active',l:'Active'},{v:'paused',l:'Paused / someday'},{v:'done',l:'Done'}]},
@@ -938,10 +974,10 @@ function lifeProjection(years) {
     const d = addMonths(now, k); const ds = isoDate(d);
     if (k > 0) {
       cash *= 1 + cashRate / 12;
-      goals.forEach(x => { if (!x.spent && x.saved < x.g.target) { const c = Math.min(num(x.g.monthly), x.g.target - x.saved); x.saved += c; cash += c; } if (x.g.spend && x.g.date && x.g.date > prevDs && x.g.date <= ds) { cash -= x.saved; x.saved = 0; x.spent = true; } });
-      const sc = salaryScale(d);
+      goals.forEach(x => { (x.g.lumps || []).forEach(l => { if (!l.done && l.date > prevDs && l.date <= ds) { x.saved += num(l.amount); cash += num(l.amount); } }); if (!x.spent && x.saved < x.g.target && ds > goalStartISO(x.g)) { const c = Math.min(num(x.g.monthly), x.g.target - x.saved); x.saved += c; cash += c; } if (x.g.spend && x.g.date && x.g.date > prevDs && x.g.date <= ds) { cash -= x.saved; x.saved = 0; x.spent = true; } });
+      const sc = payStart() && ds <= payStart() ? 0 : salaryScale(d);
       inv.forEach(x => { const own = x.m * sc; const em = x.own.reduce((s,l) => s + matchMoAt(l, num(l.amount) * sc, d), 0); x.bal = x.bal * (1 + x.r) + own + em; });
-      if (num(st.salary) && sc !== 1) cash += Math.max(0, (taxEstimate(salaryAt(d), sc).net - net0) / 12) * keep;
+      if (num(st.salary) && sc && sc !== 1) cash += Math.max(0, (taxEstimate(salaryAt(d), sc).net - net0) / 12) * keep;
       if (dsim.months != null && k > dsim.months) cash += debtPay;
       const L = lifeMonthlyAt(d); cash += L.inc - L.cost;
       S.life.forEach(e => { if (!e.goalId && e.date > prevDs && e.date <= ds) cash -= num(e.cost); });
@@ -1173,7 +1209,8 @@ function viewCareer() {
         <div class="fr total"><span class="k" style="color:var(--text)">Take-home</span><span class="num">${fmt(tx.net)}/yr · ${fmt(tx.net / 12)}/mo</span></div>
       </div>
       <p class="small muted" style="margin:10px 0 0">Marginal rate about ${pct(tx.margAll)}: a $1,000 raise is roughly ${fmt(1000 * (1 - tx.margAll))} more take-home. ${regPay ? `Your Budget counts ${fmt(regPay)}/mo of regular pay${Math.abs(regPay - tx.net / 12) > 150 ? ', so the difference is likely Roth 401(k), benefits or other deductions' : ', which lines up'}.` : ''}</p>
-      <p class="small muted" style="margin:6px 0 0">Mark a 401(k) as pre-tax in Budget → Investing if it's traditional rather than Roth.</p>` : `<p class="small muted">Add your salary in the Current role above to see an estimate.</p>`}
+      ${hasSalaryIncome() ? `<p class="small" style="margin:6px 0 0"><span class="chip good">${ic('check')}Linked</span> Your paycheck in Budget uses this take-home.</p>` : `<div class="row" style="margin-top:8px"><button class="btn sm primary" data-act="useSalary">Use this take-home for my paycheck</button></div>`}
+      <p class="small muted" style="margin:6px 0 0">Mark a 401(k) as pre-tax in Budget → Investing if it's traditional rather than Roth. Pre-tax and payroll contributions come out before your paycheck, so they aren't moved again in your split.</p>` : `<p class="small muted">Add your salary in the Current role above to see an estimate.</p>`}
     </div>
     <div class="card"><h2>Employer 401(k) match</h2><p class="hint">Set the formula on your 401(k) in Budget → Investing.</p>
       ${matchLines.length ? matchLines.map(x => { const vp = matchVestedPct(x), vd = matchVestDate(x); return `<div class="flow">
@@ -1448,7 +1485,7 @@ function viewGoals() {
   ${unas.filter(x => Math.abs(x.u) > 1).map(x => `<div class="card" style="margin-top:16px;padding:14px 18px"><div class="row between"><div>${x.u > 0 ? `<b class="num">${fmt2(x.u)}</b> in ${esc(x.a.name)} isn't assigned to a goal.` : `<span class="chip crit">${ic('alert')}Heads up</span> Goals in ${esc(x.a.name)} claim <b class="num">${fmt2(-x.u)}</b> more than its balance.`}</div>${x.u > 0 ? `<button class="btn sm" data-act="assign" data-id="${x.a.id}">Assign to a goal</button>` : ''}</div></div>`).join('')}
   <div class="grid g3" style="margin-top:16px">${goals.map(goalCard).join('') || '<div class="card empty span2">No goals yet.</div>'}</div>
   <div class="grid g2" style="margin-top:16px">${whatIf}
-    <div class="card"><h2>How "required" is calculated</h2><p class="hint" style="margin:0">Required per month is the level deposit that reaches the target by its date, growing at the account's interest rate (same as the spreadsheet's PMT formula). Projected finish uses your planned monthly amount. Goals marked "spend on target date" show up as withdrawals in Projections.</p></div>
+    <div class="card"><h2>How "required" is calculated</h2><p class="hint" style="margin:0">Required per month is the level deposit that reaches the target by its date, growing at the account's interest rate (same as the spreadsheet's PMT formula). It only counts months from when saving starts (your first paycheck, or the goal's own start date) and subtracts any future deposits you've planned, including one-time income split to the goal. Projected finish uses your planned monthly amount. Goals marked "spend on target date" show up as withdrawals in Projections.</p></div>
   </div>`;
 }
 function goalCard(g) {
@@ -1463,8 +1500,10 @@ function goalCard(g) {
       <div>Required<b class="num">${g.saved >= g.target ? '—' : fmt(req) + '/mo'}</b></div>
       <div>Planned<b class="num">${fmt(g.monthly)}/mo</b></div>
     </div>
+    ${g.status === 'active' && goalStartISO(g) > todayISO() && g.saved < g.target ? `<div class="small"><span class="chip info">Saving starts ${fmtDate(goalStartISO(g))}</span></div>` : ''}
+    ${(() => { const pd = plannedDeposits(g), od = overdueDeposits(g); return pd.length || od.length ? `<div class="small" style="display:flex;flex-direction:column;gap:4px">${od.map(l => `<div class="row between"><span><span class="chip warn">Due</span> ${fmt(l.amount)} on ${fmtDate(l.date)}${l.note ? ' · ' + esc(l.note) : ''}</span><span class="row" style="gap:6px"><a href="#" data-act="lumpLog" data-id="${g.id}" data-l="${l.id}">Log it</a><a href="#" data-act="lumpSkip" data-id="${g.id}" data-l="${l.id}">Skip</a></span></div>`).join('')}${pd.map(l => `<div class="row between"><span class="muted">${l.src === 'plan' ? `<a href="#" data-act="lumpEdit" data-id="${g.id}" data-l="${l.id}">+${fmt(l.amount)}</a>` : '+' + fmt(l.amount)} on ${fmtDate(l.date)}${l.note ? ' · ' + esc(l.note) : ''}</span><span class="muted">${l.src === 'income' ? 'from one-time income' : 'planned'}</span></div>`).join('')}</div>` : ''; })()}
     <div class="small muted">${g.saved >= g.target ? 'Fully funded 🎉' : g.status === 'paused' ? 'Paused, not counted in your monthly plan.' : fm == null ? 'Add a monthly amount to see when you will finish.' : `At this pace you'll finish in <b>${fmtMonth(addMonths(new Date(), fm))}</b>.`}</div>
-    <div class="row"><button class="btn sm primary" data-act="contrib" data-id="${g.id}">${ic('plus')}Add money</button><button class="btn sm" data-act="editgoal" data-id="${g.id}">Edit</button>${g.status === 'active' && g.saved < g.target && Math.abs(g.monthly - req) > 0.5 ? `<button class="btn sm ghost" data-act="setreq" data-id="${g.id}">Set to ${fmt(req)}</button>` : ''}</div>
+    <div class="row"><button class="btn sm primary" data-act="contrib" data-id="${g.id}">${ic('plus')}Add money</button><button class="btn sm" data-act="editgoal" data-id="${g.id}">Edit</button>${g.status === 'active' && g.saved < g.target ? `<button class="btn sm ghost" data-act="lumpAdd" data-id="${g.id}" title="Plan a future lump-sum deposit">${ic('plus')}Future deposit</button>` : ''}${g.status === 'active' && g.saved < g.target && Math.abs(g.monthly - req) > 0.5 ? `<button class="btn sm ghost" data-act="setreq" data-id="${g.id}">Set to ${fmt(req)}</button>` : ''}</div>
   </div>`;
 }
 
@@ -1475,16 +1514,17 @@ function viewPlan() {
   const regular = S.incomes.filter(i => i.freq !== 'oneoff'), oneoff = S.incomes.filter(i => i.freq === 'oneoff');
   const recRow = r => { const sp = spentRecurItem(r); const m = recurMonthly(r); const monthly = r.freq === 'monthly';
     return `<div class="li" style="cursor:pointer" data-act="editrecur" data-id="${r.id}"><div class="grow"><div class="t">${esc(r.name)} ${r.kind === 'want' ? '<span class="chip">want</span>' : ''}${T.replaced.has(r.id) ? ' <span class="chip info">replaced by your home</span>' : ''}</div><div class="s num">${monthly ? '' : fmt2(r.amount) + ' ' + (FREQ[r.freq]?.l || '').toLowerCase() + ' · '}${r.next ? 'next ' + fmtDate(r.next) + (r.auto ? ' · auto-logs' : '') : 'no due date'}${monthly ? ' · ' + (sp >= m - 0.005 && m > 0 ? '<span class="up">paid ✓</span>' : fmt(sp) + ' paid') : ''}</div></div><div class="amt num">${fmt2(m)}${monthly ? '' : '<div class="s">per month</div>'}</div></div>`; };
-  const incRow = i => `<div class="li" style="cursor:pointer" data-act="editincome" data-id="${i.id}"><div class="grow"><div class="t">${esc(i.name)} ${i.active === false && i.freq !== 'oneoff' ? '<span class="chip">Not counted</span>' : ''}</div><div class="s num">${i.freq === 'oneoff' ? (i.date ? 'expected ' + fmtDate(i.date) : 'one-time') + ' · ' + (Object.values(i.alloc||{}).some(v => v > 0) ? 'custom split set' : 'split not set yet') : fmt2(i.amount) + ' · ' + (FREQ[i.freq]?.l || '')} → ${esc(acctName(i.accountId))}</div></div><div class="amt num">${i.freq === 'oneoff' ? fmt2(i.amount) + `<div class="s"><a href="#" data-act="splitthis" data-id="${i.id}">Split it</a></div>` : fmt2(incomeMonthly(i)) + '<div class="s">per month</div>'}</div></div>`;
+  const incRow = i => `<div class="li" style="cursor:pointer" data-act="editincome" data-id="${i.id}"><div class="grow"><div class="t">${esc(i.name)} ${i.active === false && i.freq !== 'oneoff' ? '<span class="chip">Not counted</span>' : ''}</div><div class="s num">${i.freq === 'oneoff' ? (i.date ? 'expected ' + fmtDate(i.date) : 'one-time') + ' · ' + (Object.values(i.alloc||{}).some(v => v > 0) ? 'custom split set' : 'split not set yet') : fmt2(incAmt(i)) + ' · ' + (FREQ[i.freq]?.l || '') + (i.fromSalary ? ' · from salary' : '') + (i.start && i.start > todayISO() ? ' · starts ' + fmtDate(i.start) : '')} → ${esc(acctName(i.accountId))}</div></div><div class="amt num">${i.freq === 'oneoff' ? fmt2(i.amount) + `<div class="s"><a href="#" data-act="splitthis" data-id="${i.id}">Split it</a></div>` : fmt2(incomeMonthly(i)) + '<div class="s">per month</div>'}</div></div>`;
   const total = v => `<div class="row between" style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px;font-weight:650"><span>Total</span><span class="num">${fmt2(v)}/mo</span></div>`;
-  return header('Budget & monthly plan', 'Income in, every dollar given a job', `<button class="btn" data-act="addrecur">${ic('plus')}Recurring expense</button><button class="btn primary" data-act="addincome">${ic('plus')}Income</button>`) + `
+  const ps = payStart();
+  return (ps ? '' : '') + header('Budget & monthly plan', ps ? `Your pay starts ${fmtDate(ps)}. Goals begin saving then, and their monthly amounts are sized for the time left.` : 'Income in, every dollar given a job', `<button class="btn" data-act="addrecur">${ic('plus')}Recurring expense</button><button class="btn primary" data-act="addincome">${ic('plus')}Income</button>`) + `
   <div class="grid g2">
     <div class="card"><h2>Monthly disposable income</h2><p class="hint">Whatever is left after every recurring expense, investment and goal. It updates automatically when you change anything else.</p>
       <div class="flow">
         <div class="fr"><span class="k"><span class="dot" style="background:var(--s6)"></span>Income</span><span class="num">${fmt2(T.income)}</span></div>
         ${reOn() && ownedProps().length ? `<div class="fr"><span class="k"><span class="dot" style="background:var(--s8)"></span>Real estate cash flow</span><span class="num ${T.reCF < 0 ? 'down' : ''}">${T.reCF < 0 ? '−' : '+'}${fmt2(Math.abs(T.reCF))}</span></div>` : ''}
         <div class="fr"><span class="k"><span class="dot" style="background:var(--s1)"></span>Recurring monthly expenses</span><span class="num">−${fmt2(T.recurring)}</span></div>
-        <div class="fr"><span class="k"><span class="dot" style="background:var(--s7)"></span>Investing</span><span class="num">−${fmt2(T.investing)}</span></div>
+        <div class="fr"><span class="k"><span class="dot" style="background:var(--s7)"></span>Investing${T.payroll ? `<span class="small muted">&nbsp;(+${fmt(T.payroll)} taken from pay)</span>` : ''}</span><span class="num">−${fmt2(T.investing - T.payroll)}</span></div>
         <div class="fr"><span class="k"><span class="dot" style="background:var(--s3)"></span>Goal savings</span><span class="num">−${fmt2(T.goals)}</span></div>
         ${T.debt ? `<div class="fr"><span class="k"><span class="dot" style="background:var(--crit)"></span><a href="#" data-act="nav" data-v="debts">Debt payments</a></span><span class="num">−${fmt2(T.debt)}</span></div>` : ''}
         ${S.sinking.length ? `<div class="fr"><span class="k"><span class="dot" style="background:var(--s4)"></span>Sinking funds</span><span class="num">−${fmt2(T.sinking)}</span></div>` : ''}
@@ -1533,7 +1573,7 @@ function splitPlan(amount, incomeId) {
     if (T.reCF < 0) rows.push({key:'reprop', label:'Property costs (mortgage etc.)', group:'Expenses', accountId:home, amt:-T.reCF * share});
     debtPayThisMonth().forEach(x => rows.push({key:'d'+x.a.id, label:'Debt: ' + x.a.name, group:'Debt', accountId:x.a.id, amt:x.amt * share}));
     S.sinking.filter(f => sinkMonthly(f) > 0).forEach(f => rows.push({key:'s'+f.id, label:f.name, sub:'sinking fund', group:'Sinking fund', accountId:f.accountId, sinkingId:f.id, amt:sinkMonthly(f) * share}));
-    S.investing.filter(x => !x.external).forEach(x => rows.push({key:'i'+x.id, label:x.name, group:'Investing', accountId:x.accountId, amt:num(x.amount) * share}));
+    S.investing.filter(x => !isPayroll(x)).forEach(x => rows.push({key:'i'+x.id, label:x.name, group:'Investing', accountId:x.accountId, amt:num(x.amount) * share}));
     S.goals.filter(g => g.status === 'active' && g.monthly > 0).forEach(g => rows.push({key:'g'+g.id, label:g.name, group:'Goal', accountId:g.accountId, goalId:g.id, amt:g.monthly * share}));
     rows.forEach(r => { if (UI.splitOverrides[r.key] != null) r.amt = UI.splitOverrides[r.key]; });
   }
@@ -1546,9 +1586,9 @@ function viewSplit() {
   const incs = S.incomes; const inc = incs.find(i => i.id === UI.splitIncome) || incs.find(i => i.freq !== 'oneoff') || incs[0];
   if (!inc) return header('Split income', '') + `<div class="card empty">Add an income stream first in <a href="#" data-act="nav" data-v="plan">Budget</a>.</div>`;
   UI.splitIncome = inc.id; const one = inc.freq === 'oneoff';
-  const amount = UI.splitAmt ?? num(inc.amount);
+  const amount = UI.splitAmt ?? incAmt(inc);
   const rows = splitPlan(amount, inc.id); const rest = rows.at(-1);
-  const ext = S.investing.filter(x => x.external);
+  const ext = S.investing.filter(isPayroll);
   const byAcct = {}; rows.forEach(r => { if (!r.accountId || r.amt === 0) return; byAcct[r.accountId] = (byAcct[r.accountId] || 0) + r.amt; });
   let table;
   if (one) {
@@ -1565,7 +1605,7 @@ function viewSplit() {
   return header('Split income', 'Divide a paycheck or a one-time deposit across expenses, investing, goals and spending') + `
   <div class="grid g2">
     <div class="card"><h2>1. What came in?</h2><p class="hint">Pick the income and enter the actual amount.</p>
-      <div class="field"><label>Income</label><select class="inp" data-act="splitInc">${incs.map(i => `<option value="${i.id}" ${i===inc?'selected':''}>${esc(i.name)}${i.freq === 'oneoff' ? ' (one-time)' : ''} · ${fmt2(i.amount)}</option>`).join('')}</select></div>
+      <div class="field"><label>Income</label><select class="inp" data-act="splitInc">${incs.map(i => `<option value="${i.id}" ${i===inc?'selected':''}>${esc(i.name)}${i.freq === 'oneoff' ? ' (one-time)' : ''} · ${fmt2(incAmt(i))}</option>`).join('')}</select></div>
       <div class="field"><label>Amount received</label><input class="inp num" inputmode="decimal" data-act="splitAmt" value="${amount}"></div>
       <div class="field"><label>Date</label><input class="inp" type="date" id="splitDate" value="${todayISO()}"></div>
       <p class="small muted">${one ? 'One-time income uses its own percentages. Set them on the right.' : 'Regular income follows your monthly plan.'} <a href="#" data-act="addincome">Add a one-time income</a></p>
@@ -1583,7 +1623,7 @@ function viewSplit() {
   </div>`;
 }
 function logSplit() {
-  const inc = S.incomes.find(i => i.id === UI.splitIncome); const amount = UI.splitAmt ?? num(inc.amount);
+  const inc = S.incomes.find(i => i.id === UI.splitIncome); const amount = UI.splitAmt ?? incAmt(inc);
   const date = document.getElementById('splitDate')?.value || todayISO();
   const rows = splitPlan(amount, inc.id); if (rows.at(-1).amt < -0.005) { toast('The split is more than the amount received'); return; }
   const tag = 'Split: ' + inc.name; const link = uid();
@@ -1594,7 +1634,7 @@ function logSplit() {
     S.transactions.push({id:uid(), date, accountId:inc.accountId, type:'Transfer', category:'', note:`${tag} → ${acctName(id)}`, amount:-round2(v), link});
     S.transactions.push({id:uid(), date, accountId:id, type:'Transfer', category:'', note:`${tag} ← ${acctName(inc.accountId)}`, amount:round2(v), link});
   });
-  if (inc.freq !== 'oneoff') { const share = amount / (totals().income || 1); S.investing.forEach(x => { const em = round2(matchMo(x) * share); if (em > 0 && x.accountId) S.transactions.push({id:uid(), date, accountId:x.accountId, type:'Income', category:'Employer match', note:`Employer match (${x.name})`, amount:em, link}); }); }
+  if (inc.freq !== 'oneoff') { const share = amount / (totals().income || 1); S.investing.filter(isPayroll).forEach(x => { const c = round2(num(x.amount) * share); if (c > 0 && x.accountId) S.transactions.push({id:uid(), date, accountId:x.accountId, type:'Deposit', category:'Payroll contribution', note:`${x.name} (from paycheck)`, amount:c, link}); }); S.investing.forEach(x => { const em = round2(matchMo(x) * share); if (em > 0 && x.accountId) S.transactions.push({id:uid(), date, accountId:x.accountId, type:'Income', category:'Employer match', note:`Employer match (${x.name})`, amount:em, link}); }); }
   UI.splitOverrides = {}; UI.splitAmt = null; save(); toast('Split logged ✓'); VIEW = 'activity'; refresh();
 }
 
@@ -1633,14 +1673,15 @@ function viewProject() {
     const goals = S.goals.filter(g => g.accountId === pa.id && g.status === 'active');
     const extra = S.investing.filter(x => x.accountId === pa.id).reduce((s,x)=>s+num(x.amount),0);
     const dep = goals.reduce((s,g) => s + g.monthly, 0) + extra;
+    const gk0 = goals.map(g => ({g, k0:monthsFromNow(goalStartISO(g)), lumps:plannedDeposits(g).map(l => ({m:Math.max(1, monthsFromNow(l.date)), a:l.amount}))}));
     let b = balance(pa); const pts = [{x:'Now', y:b, label:'Today'}]; let low = {v:b, m:0}; let intTot = 0; const sched = [];
     for (let m = 1; m <= months; m++) {
-      const d = addMonths(new Date(), m); const start = b; const int = b * r; intTot += int; b += int + dep;
+      const d = addMonths(new Date(), m); const start = b; const int = b * r; intTot += int; const depM = extra + gk0.reduce((s,x) => s + (m > x.k0 ? x.g.monthly : 0) + x.lumps.filter(l => l.m === m).reduce((t,l) => t + l.a, 0), 0); b += int + depM;
       const wds = S.goals.filter(g => g.accountId === pa.id && g.spend && g.date && g.status !== 'paused' && Math.max(1, monthsUntil(g.date)) === m);
       const w = wds.reduce((s,g) => s + g.target, 0); b -= w;
       if (b < low.v) low = {v:b, m};
       pts.push({x: MON[d.getMonth()] + (d.getMonth() === 0 ? " '" + String(d.getFullYear()).slice(2) : ''), y:b, label:fmtMonth(d), mark: w > 0, extra: w ? [['Withdrawal', '−' + fmt(w) + ' (' + wds.map(g=>g.name).join(', ') + ')']] : []});
-      sched.push({m, d, start, dep, int, w, end:b, names:wds.map(g=>g.name).join(', ')});
+      sched.push({m, d, start, dep:depM, int, w, end:b, names:wds.map(g=>g.name).join(', ')});
     }
     out += `<div class="card"><div class="card-head"><div><h2>Savings timeline</h2><p class="hint">Month by month with interest at ${(pa.apy*100).toFixed(2)}% APY, ${fmt(dep)}/mo deposits from your goals, and planned goal withdrawals (dots).</p></div>
       <div class="row"><select class="inp inline" data-act="projAcct">${savAccts.map(a => `<option value="${a.id}" ${a===pa?'selected':''}>${esc(a.name)}</option>`).join('')}</select>
@@ -1661,7 +1702,7 @@ function viewProject() {
   if (retAccts.length || rePs.length) {
     const st = S.settings; const age = num(st.age); const years = Math.max(0, num(st.retireAge) - age); const n = Math.round(years * 12);
     UI.retAcctM = UI.retAcctM || {};
-    const now0 = new Date(); const scl = []; for (let k = 0; k <= n; k++) scl.push(salaryScale(addMonths(now0, k)));
+    const now0 = new Date(); const ps0 = payStart(); const scl = []; for (let k = 0; k <= n; k++) { const dk = addMonths(now0, k); scl.push(ps0 && isoDate(dk) <= ps0 ? 0 : salaryScale(dk)); }
     const rows = retAccts.map(a => { const rate = a.apy || st.retReturn; const lines = S.investing.filter(x => x.accountId === a.id); const planM = lines.reduce((s,x)=>s+num(x.amount),0); const own = UI.retAcctM[a.id] ?? planM; const em = matchForAcct(a.id, own); const r = rate/12;
       const yb = [balance(a)]; let b = balance(a); for (let k = 1; k <= n; k++) { const d = addMonths(now0, k); const o = own * scl[k]; const m = lines.length ? lines.reduce((s,l) => s + matchMoAt(l, o * (planM ? num(l.amount) / planM : 1 / lines.length), d), 0) : 0; b = b * (1 + r) + o + m; if (k % 12 === 0) yb.push(b); }
       if (n % 12) yb.push(b);
@@ -1836,6 +1877,11 @@ document.addEventListener('click', async e => {
     case 'newgoal': editGoal(); break;
     case 'editgoal': editGoal(g); break;
     case 'contrib': contribute(g); break;
+    case 'lumpAdd': planDeposit(g); break;
+    case 'lumpEdit': planDeposit(g, g.lumps.find(x => x.id === el.dataset.l)); break;
+    case 'lumpSkip': { const l = g.lumps.find(x => x.id === el.dataset.l); l.done = true; l.skipped = true; save(); refresh(); break; }
+    case 'lumpLog': { const l = g.lumps.find(x => x.id === el.dataset.l); openForm({ title:`Log ${l.note || 'deposit'} to ${g.name}`, fields:[{k:'amount', label:'Amount', type:'money', value:l.amount}, {k:'date', label:'Date', type:'date', value:l.date}, {k:'log', label:`Also record a deposit into ${acctName(g.accountId)}`, type:'check', value:true}], saveLabel:'Log it', onSave: v => { g.saved = round2(g.saved + v.amount); l.done = true; if (v.log) S.transactions.push({id:uid(), date:v.date, accountId:g.accountId, type:'Deposit', category:'Goal: ' + g.name, note:l.note || 'Planned deposit', amount:v.amount}); save(); } }); break; }
+    case 'useSalary': { const pay = S.incomes.find(i => i.freq !== 'oneoff' && i.active !== false); if (pay) { pay.fromSalary = true; save(); refresh(); toast(`${pay.name} now uses your estimated take-home: ${fmt2(incAmt(pay))} each`); } else { editIncome(); } break; }
     case 'setreq': g.monthly = round2(goalRequired(g)); save(); refresh(); break;
     case 'fundAll': S.goals.filter(x => x.status === 'active').forEach(x => x.monthly = round2(goalRequired(x))); save(); refresh(); toast('Monthly amounts set to what each goal requires'); break;
     case 'wiApply': { const w = S.goals.find(x => x.id === UI.whatIfGoal) || S.goals.find(x => x.status === 'active' && x.saved < x.target); if (w && UI.whatIfAmt != null) { w.monthly = UI.whatIfAmt; save(); refresh(); toast('Updated'); } break; }
